@@ -1,0 +1,14 @@
+[package]
+name = "l3d-render"
+description = "Loki 3D's wgpu viewport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+
+[lints]
+workspace = true

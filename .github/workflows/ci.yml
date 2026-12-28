@@ -1,0 +1,30 @@
+name: CI
+
+# The engine workspace's checks for every push to main and every pull request (scripts/check.sh), through the suite's
+# shared gate workflow in craft-common-actions, as Loki Text's CI does.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a PR branch cancels its older run; every push to main runs to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      # Nothing here reads fonts yet, and the wasm build comes with the web app, after desktop and Android.
+      craft-fonts-ref: ""
+      targets: ""
+      tools: cargo-deny@0.20.2
+      packages: pkg-config
+      command: scripts/check.sh
+      timeout-minutes: 30

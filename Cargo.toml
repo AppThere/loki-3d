@@ -1,0 +1,31 @@
+# Loki 3D's engine. The Compose front end and its C ABI crate are a workspace of their own in loki-3d/, because the
+# ABI needs `unsafe`, which this workspace forbids.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/AppThere/loki-3d"
+
+[workspace.dependencies]
+l3d-core = { path = "crates/l3d-core" }
+# The same versions as TextureCraft, so its crates can join this workspace later without a second copy of either.
+glam = "0.30"
+# Pinned: wgpu breaks its API every few months, so Loki 3D, TextureCraft and craft-libs move to a new one together.
+wgpu = "30"
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+todo = "deny"
+unreachable = "deny"

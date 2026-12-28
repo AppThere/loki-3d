@@ -1,0 +1,11 @@
+/target
+plan/
+.DS_Store
+/.claude/
+build/
+.gradle/
+.kotlin/
+local.properties
+# The Compose front end's engine libraries, built by its scripts.
+/loki-3d/target/
+/loki-3d/app/src/androidMain/jniLibs/

@@ -1,0 +1,22 @@
+# Loki 3D stays MIT OR Apache-2.0, so every dependency must carry a permissive licence. `cargo deny check licenses`
+# runs in CI (scripts/check.sh). A licence not on this list needs a decision first, not an edit here to make CI pass.
+[graph]
+all-features = true
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+# BSD-3-Clause is allowed ahead of need, so listing it is no warning.
+unused-allowed-license = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

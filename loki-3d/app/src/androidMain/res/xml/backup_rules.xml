@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and earlier. The app keeps nothing of the person's yet; scenes it saves later stay out of backups. -->
+<full-backup-content>
+    <exclude domain="file" path="documents/" />
+</full-backup-content>
