@@ -50,7 +50,7 @@ use l3d_io::project::ProjectObject;
 pub use l3d_io::usd::Format as UsdFormat;
 use l3d_io::{Carried, ExportObject, Imported, Source};
 use l3d_mesh::TriMesh;
-use l3d_render::{EmptyInstance, MeshInstance, RenderScene, Style};
+use l3d_render::{Edit, EmptyInstance, MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
 
 mod commands;
@@ -62,6 +62,7 @@ pub mod viewport;
 pub use commands::{COMMANDS, CommandSpec};
 /// The renderer, for the platform layer that makes window surfaces on its GPU instance ([`viewport::attach_surface`]).
 pub use l3d_render as render;
+use viewport::ViewAction;
 pub use viewport::ViewportShared;
 
 /// The app's name, as the front ends show it.
@@ -288,7 +289,7 @@ impl Session {
 
     /// Runs a control-protocol method; the result, or the engine's reason in words a person can read.
     pub fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
-        self.take_view_picks();
+        self.take_view_actions();
         match method {
             "engine.version" => Ok(json!({"name": APP_NAME, "version": env!("CARGO_PKG_VERSION")})),
             "engine.commands" => Ok(Value::Array(COMMANDS.iter().map(|c| c.describe(self)).collect())),
@@ -397,17 +398,19 @@ impl Session {
         self.views.last().ok_or_else(|| "no 3D view is open".to_owned())
     }
 
-    /// What the views draw: each mesh where it sits in the world, and each empty, marked when selected.
+    /// What the views draw: each mesh where it sits in the world, and each empty, marked when selected, with what
+    /// each moves with when the selection is dragged by its handles.
     fn render_scene(&self) -> RenderScene {
-        let mut out = RenderScene::default();
+        let mut out = RenderScene { active: self.selection.last().and_then(|id| self.scene.world_matrix(*id)), ..RenderScene::default() };
         for o in self.scene.objects() {
             let Some(model) = self.scene.world_matrix(o.id) else { continue };
             let (id, selected) = (o.id.get(), self.selection.contains(&o.id));
+            let carrier = self.carrier(o.id).and_then(|c| self.scene.world_matrix(c));
             match o.kind {
-                ObjectKind::Empty => out.empties.push(EmptyInstance { id, model, selected }),
+                ObjectKind::Empty => out.empties.push(EmptyInstance { id, model, selected, carrier }),
                 ObjectKind::Mesh => {
                     if let Some(mesh) = self.meshes.get(&o.id) {
-                        out.meshes.push(MeshInstance { id, mesh: Arc::clone(mesh), model, selected });
+                        out.meshes.push(MeshInstance { id, mesh: Arc::clone(mesh), model, selected, carrier });
                     }
                 }
             }
@@ -415,19 +418,45 @@ impl Session {
         out
     }
 
-    /// Applies the clicks every view picked since the last call, in order.
-    fn take_view_picks(&mut self) {
-        let picks: Vec<viewport::Pick> = self.views.iter().flat_map(|v| v.with(|s| s.take_picks())).collect();
-        if picks.is_empty() {
+    /// The outermost selected object among `id` and its ancestors, which the transform commands move and `id` moves
+    /// with; `None` when neither it nor any ancestor is selected.
+    fn carrier(&self, id: Id) -> Option<Id> {
+        let (mut at, mut found) = (Some(id), None);
+        for _ in 0..=self.scene.objects().len() {
+            let Some(here) = at else { break };
+            if self.selection.contains(&here) {
+                found = Some(here);
+            }
+            at = self.scene.get(here).and_then(|o| o.parent);
+        }
+        found
+    }
+
+    /// Makes the clicks and handle drags every view kept since the last call, in order: a click selects, and a
+    /// drag runs the transform command it stands for, as one undo step.
+    fn take_view_actions(&mut self) {
+        let actions: Vec<(Arc<ViewportShared>, ViewAction)> =
+            self.views.iter().flat_map(|v| v.with(|s| s.take_actions()).into_iter().map(move |a| (Arc::clone(v), a))).collect();
+        if actions.is_empty() {
             return;
         }
-        let before = self.selection.clone();
-        for p in picks {
-            self.apply_pick(p.id, p.extend);
+        for (view, action) in actions {
+            match action {
+                ViewAction::Pick(p) => self.apply_pick(p.id, p.extend),
+                ViewAction::Edit(edit) => {
+                    let (id, by) = match edit {
+                        Edit::Move(by) => ("object.move", by.to_array()),
+                        Edit::Rotate { axis, degrees } => ("object.rotate", std::array::from_fn(|i| if i == axis { degrees } else { 0.0 })),
+                        Edit::Scale(factors) => ("object.scale", factors.to_array()),
+                    };
+                    if let Err(e) = self.execute(id, &json!({"by": by})) {
+                        view.with(|v| v.note_error(e));
+                    }
+                }
+            }
         }
-        if self.selection != before {
-            self.refresh_views();
-        }
+        // Also lets go of a drag the session couldn't make, which the views would otherwise go on showing.
+        self.refresh_views();
     }
 
     /// Selects what a click picked: the object alone, or with `extend` added to the selection (or taken out of it
@@ -511,6 +540,7 @@ fn style_param(value: Option<&Value>, base: Style) -> Result<Style, String> {
             "background" => &mut style.background,
             "grid" => &mut style.grid,
             "axis_x" => &mut style.axis_x,
+            "axis_y" => &mut style.axis_y,
             "axis_z" => &mut style.axis_z,
             "mesh" => &mut style.mesh,
             "empty" => &mut style.empty,

@@ -193,6 +193,9 @@ mod history {
 mod views {
     use serde_json::{Value, json};
 
+    use l3d_core::Vec2;
+    use l3d_render::{Gizmo, Handle, Screen, Tool};
+
     use crate::input::{self, Device, InputSample, Phase};
     use crate::{Session, viewport};
 
@@ -330,6 +333,88 @@ mod views {
         assert_eq!(selected(&mut s), vec![sphere], "a tap selects too");
         click(view, Device::Mouse, 100.0, 50.0, input::SHIFT);
         assert!(selected(&mut s).is_empty(), "Shift-clicking the active object takes it out");
+    }
+
+    /// A point on `handle` of the handles the active view would show for `tool`, a way along it, and the way it runs.
+    fn handle_point(s: &mut Session, tool: Tool, handle: Handle, width: u32, height: u32) -> (Vec2, Vec2) {
+        let active = s.render_scene().active.expect("something is selected");
+        let gizmo = Gizmo::new(tool, active).expect("the tool has handles");
+        let camera = s.active_view().unwrap().with(|v| v.camera);
+        let shapes = gizmo.shapes(&Screen { camera: &camera, width, height, scale: 1.0 });
+        let points = &shapes.iter().find(|(h, _)| *h == handle).expect("the handle is drawn").1;
+        // An arrow runs from its first point to its last; a ring's first eighth is near enough straight.
+        let (a, b) = (points[0], if points.len() > 2 { points[points.len() / 8] } else { points[points.len() - 1] });
+        (a.lerp(b, 0.75), (b - a).normalize())
+    }
+
+    fn transform(s: &mut Session, id: u64, part: &str) -> Vec<f64> {
+        let objects = s.call("scene.objects", &json!({})).unwrap();
+        let object = objects.as_array().unwrap().iter().find(|o| o["id"] == id).unwrap().clone();
+        object["transform"][part].as_array().unwrap().iter().filter_map(Value::as_f64).collect()
+    }
+
+    fn undo_labels(s: &mut Session) -> Vec<String> {
+        let out = s.call("session.history", &json!({})).unwrap();
+        out["undo"].as_array().unwrap().iter().filter_map(|l| l.as_str().map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn dragging_a_handle_changes_the_selection_in_one_undo_step_and_missing_it_moves_the_view() {
+        let mut s = Session::new();
+        let sphere = s.execute("object.addSphere", &json!({"detail": 2})).unwrap()["id"].as_u64().unwrap();
+        let view = s.call("viewport.attach", &json!({"width": 400, "height": 300, "scale": 1.0})).unwrap()["viewport"].as_u64().unwrap();
+        s.execute("view.frameAll", &json!({})).unwrap();
+        s.execute("object.select", &json!({"ids": [sphere]})).unwrap();
+        assert_eq!(s.execute("view.tool", &json!({"tool": "move"})).unwrap()["tool"], "move");
+        let before_camera = camera(&mut s, view);
+        let steps = undo_labels(&mut s).len();
+
+        let (p, out) = handle_point(&mut s, Tool::Move, Handle::Axis(0), 400, 300);
+        let (q, r) = (p + out * 20.0, p + out * 40.0);
+        send(
+            view,
+            &[
+                at(Device::Mouse, Phase::Down, p.x, p.y, input::PRIMARY, 0),
+                at(Device::Mouse, Phase::Move, q.x, q.y, input::PRIMARY, 16),
+                at(Device::Mouse, Phase::Move, r.x, r.y, input::PRIMARY, 32),
+                at(Device::Mouse, Phase::Up, r.x, r.y, 0, 48),
+            ],
+        );
+        let moved = transform(&mut s, sphere, "translation");
+        assert!(moved[0] > 0.0 && moved[1].abs() < 1e-5 && moved[2].abs() < 1e-5, "dragging the X arrow out moves along +X, got {moved:?}");
+        let labels = undo_labels(&mut s);
+        assert_eq!((labels.len(), labels.last().map(String::as_str)), (steps + 1, Some("Move")), "the whole drag is one step");
+        assert_eq!(camera(&mut s, view)["yaw"], before_camera["yaw"], "a handle drag leaves the camera alone");
+        assert_eq!(selected(&mut s), vec![sphere], "and the selection as it was");
+
+        send(
+            view,
+            &[
+                at(Device::Mouse, Phase::Down, 5.0, 5.0, input::PRIMARY, 100),
+                at(Device::Mouse, Phase::Move, 60.0, 5.0, input::PRIMARY, 116),
+                at(Device::Mouse, Phase::Up, 60.0, 5.0, 0, 132),
+            ],
+        );
+        assert_ne!(camera(&mut s, view)["yaw"], before_camera["yaw"], "a drag off the handles turns the view");
+        assert_eq!(transform(&mut s, sphere, "translation"), moved, "and moves nothing");
+
+        s.execute("view.frameAll", &json!({})).unwrap();
+        s.execute("view.tool", &json!({"tool": "rotate"})).unwrap();
+        let (p, along) = handle_point(&mut s, Tool::Rotate, Handle::Axis(1), 400, 300);
+        let q = p + along * 30.0;
+        send(
+            view,
+            &[
+                at(Device::Touch, Phase::Down, p.x, p.y, 0, 200),
+                at(Device::Touch, Phase::Move, q.x, q.y, 0, 216),
+                at(Device::Touch, Phase::Up, q.x, q.y, 0, 232),
+            ],
+        );
+        let turned = transform(&mut s, sphere, "rotation");
+        assert!(turned[1].abs() > 1.0, "a finger dragged along the Y ring turns about Y, got {turned:?}");
+        assert_eq!(undo_labels(&mut s).last().map(String::as_str), Some("Rotate"));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(transform(&mut s, sphere, "rotation").iter().all(|a| a.abs() < 1e-4), "one undo takes the whole turn back");
     }
 
     #[test]

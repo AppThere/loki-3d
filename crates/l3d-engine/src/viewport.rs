@@ -14,6 +14,10 @@
 //! * A click (the primary button, a tap or a pen tap that goes down and up without moving) picks what is under it;
 //!   with Shift it adds to the selection. The view works out what was hit there and then, with the camera as it was,
 //!   and keeps it for the session, which owns the selection and takes it at the start of its next call.
+//! * With the move, turn or scale tool (`view.tool`), the active object shows handles. A drag that starts on one, by
+//!   mouse, finger or pen, changes the selection instead of the camera: the view shows the change as it goes, and on
+//!   release keeps it for the session, which makes it with the `object.move`, `object.rotate` or `object.scale`
+//!   command, one undo step for the whole drag. A drag that misses the handles moves the camera as before.
 //!
 //! A view draws only when something changed: [`frame`] answers `None` otherwise.
 //!
@@ -25,7 +29,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
-use l3d_render::{Frame, Gpu, Image, OrbitCamera, Overlay, RenderScene, StrokePoint, Style, ViewRenderer, ViewSurface, wgpu};
+use l3d_core::Vec2;
+use l3d_render::{
+    Edit, Frame, Gizmo, Gpu, Handle, Image, OrbitCamera, Overlay, RenderScene, Screen, StrokePoint, Style, Tool, ViewRenderer, ViewSurface, wgpu,
+};
 use serde_json::{Value, json};
 
 use crate::input::{self, Device, InputSample, Phase};
@@ -40,8 +47,8 @@ const DOLLY_PER_POINT: f32 = 0.005;
 const CLICK_SLOP: f32 = 6.0;
 /// How near, in points, a click must fall to an empty's cross to pick it.
 const PICK_REACH: f32 = 8.0;
-/// Clicks a view keeps for the session; a session that stops calling loses the newest, which it would only undo.
-const MAX_PICKS: usize = 32;
+/// Clicks and handle drags a view keeps for the session; a session that stops calling loses the newest.
+const MAX_ACTIONS: usize = 32;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -176,6 +183,27 @@ pub(crate) struct Pick {
     pub(crate) extend: bool,
 }
 
+/// What the view keeps for the session, which owns the document and the selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ViewAction {
+    /// A click, to select what it picked.
+    Pick(Pick),
+    /// A finished handle drag, to make to the selection.
+    Edit(Edit),
+}
+
+/// A drag on one of the handles, under way.
+#[derive(Clone, Copy, Debug)]
+struct HandleDrag {
+    pointer: u32,
+    handle: Handle,
+    /// The handles as they were when the drag started, which the whole drag is measured against.
+    gizmo: Gizmo,
+    start: Vec2,
+    /// What the drag makes so far; `None` until it can say.
+    edit: Option<Edit>,
+}
+
 /// The last pen reading, for the status bar.
 #[derive(Clone, Copy, Debug, Default)]
 struct PenReading {
@@ -201,8 +229,14 @@ pub struct ViewState {
     strokes: Vec<Vec<StrokePoint>>,
     drawing: Option<u32>,
     pointers: HashMap<u32, Pointer>,
-    /// Clicks picked and not yet taken by the session.
-    picks: Vec<Pick>,
+    /// What a drag in the view does when it doesn't start on a handle.
+    pub(crate) tool: Tool,
+    /// A handle drag under way.
+    handle: Option<HandleDrag>,
+    /// A finished handle drag the session hasn't made yet, still shown so the selection doesn't jump back meanwhile.
+    held: Option<Edit>,
+    /// Clicks and handle drags not yet taken by the session.
+    actions: Vec<ViewAction>,
     pen: PenReading,
     pen_down: bool,
     dirty: bool,
@@ -227,7 +261,10 @@ impl ViewState {
             strokes: Vec::new(),
             drawing: None,
             pointers: HashMap::new(),
-            picks: Vec::new(),
+            tool: Tool::Select,
+            handle: None,
+            held: None,
+            actions: Vec::new(),
             pen: PenReading::default(),
             pen_down: false,
             dirty: true,
@@ -253,6 +290,20 @@ impl ViewState {
 
     pub(crate) fn set_scene(&mut self, scene: Arc<RenderScene>) {
         self.scene = scene;
+        self.held = None;
+        self.dirty = true;
+    }
+
+    /// Switches what a drag does, and lets go of any handle drag under way.
+    pub(crate) fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.handle = None;
+        self.dirty = true;
+    }
+
+    /// Notes why something the view kept for the session couldn't be made, for `viewport.stats` to tell.
+    pub(crate) fn note_error(&mut self, reason: String) {
+        self.error = Some(reason);
         self.dirty = true;
     }
 
@@ -291,15 +342,73 @@ impl ViewState {
         self.scene.pick(&self.camera, self.width, self.height, x, y, PICK_REACH * self.scale)
     }
 
-    /// The clicks picked since the session last took them, oldest first.
-    pub(crate) fn take_picks(&mut self) -> Vec<Pick> {
-        std::mem::take(&mut self.picks)
+    /// The clicks and handle drags made since the session last took them, oldest first.
+    pub(crate) fn take_actions(&mut self) -> Vec<ViewAction> {
+        std::mem::take(&mut self.actions)
+    }
+
+    fn keep(&mut self, action: ViewAction) {
+        if self.actions.len() < MAX_ACTIONS {
+            self.actions.push(action);
+        }
     }
 
     fn click(&mut self, x: f32, y: f32, extend: bool) {
-        if self.picks.len() < MAX_PICKS {
-            let id = self.pick_at(x, y);
-            self.picks.push(Pick { id, extend });
+        let id = self.pick_at(x, y);
+        self.keep(ViewAction::Pick(Pick { id, extend }));
+    }
+
+    fn screen(&self) -> Screen<'_> {
+        Screen { camera: &self.camera, width: self.width, height: self.height, scale: self.scale }
+    }
+
+    /// The scene and handles as they look now, with a handle drag under way, or one waiting for the session, shown.
+    fn shown(&self) -> (Arc<RenderScene>, Option<Gizmo>) {
+        let edit = self.handle.and_then(|h| h.edit).or(self.held);
+        let scene = match &edit {
+            Some(edit) => Arc::new(self.scene.edited(edit)),
+            None => Arc::clone(&self.scene),
+        };
+        let gizmo = scene.active.and_then(|active| Gizmo::new(self.tool, active)).map(|g| Gizmo { hot: self.handle.map(|h| h.handle), ..g });
+        (scene, gizmo)
+    }
+
+    /// Starts a handle drag when `s` goes down on a handle; false when it misses them.
+    fn begin_handle(&mut self, s: &InputSample) -> bool {
+        let Some(gizmo) = self.scene.active.and_then(|active| Gizmo::new(self.tool, active)) else { return false };
+        let start = Vec2::new(s.x, s.y);
+        let Some(handle) = gizmo.hit(&self.screen(), start) else { return false };
+        self.handle = Some(HandleDrag { pointer: s.pointer, handle, gizmo, start, edit: None });
+        self.dirty = true;
+        true
+    }
+
+    /// Follows a handle drag with `s`; false when `s` belongs to no handle drag.
+    fn follow_handle(&mut self, s: &InputSample) -> bool {
+        let Some(drag) = self.handle.filter(|h| h.pointer == s.pointer) else { return false };
+        let edit = drag.gizmo.drag(drag.handle, &self.screen(), drag.start, Vec2::new(s.x, s.y), drag.edit).or(drag.edit);
+        self.handle = Some(HandleDrag { edit, ..drag });
+        self.dirty = true;
+        true
+    }
+
+    /// Ends a handle drag as `s` lets go, keeping what it made for the session; false when `s` belongs to none.
+    fn end_handle(&mut self, s: &InputSample) -> bool {
+        if !self.follow_handle(s) {
+            return false;
+        }
+        if let Some(edit) = self.handle.take().and_then(|h| h.edit).filter(|e| !e.is_nothing()) {
+            self.held = Some(edit);
+            self.keep(ViewAction::Edit(edit));
+        }
+        true
+    }
+
+    /// Drops a handle drag, leaving the selection as it was.
+    fn cancel_handle(&mut self, pointer: Option<u32>) {
+        if self.handle.is_some_and(|h| pointer.is_none_or(|p| p == h.pointer)) {
+            self.handle = None;
+            self.dirty = true;
         }
     }
 
@@ -327,27 +436,32 @@ impl ViewState {
     }
 
     fn draw(&mut self) -> Result<Image, String> {
+        let (scene, gizmo) = self.shown();
         let renderer = match &mut self.renderer {
             Some(r) => r,
             None => self.renderer.insert(ViewRenderer::new(Gpu::shared().map_err(|e| format!("the 3D view can't draw: {e}"))?)),
         };
-        let overlay = Overlay { strokes: &self.strokes, scale: self.scale };
-        renderer.render(self.width, self.height, &self.scene, &self.camera, &self.style, &overlay)
+        let overlay = Overlay { strokes: &self.strokes, scale: self.scale, gizmo };
+        renderer.render(self.width, self.height, &scene, &self.camera, &self.style, &overlay)
     }
 
     fn present(&mut self) -> Result<Option<bool>, String> {
-        let Some(surface) = self.surface.as_mut() else { return Ok(None) };
+        if self.surface.is_none() {
+            return Ok(None);
+        }
         if !self.dirty {
             return Ok(Some(false));
         }
         // Includes waiting for the window to free a buffer, which with vsync can be up to a display refresh.
         let started = Instant::now();
+        let (scene, gizmo) = self.shown();
+        let Some(surface) = self.surface.as_mut() else { return Ok(None) };
         let renderer = match &mut self.renderer {
             Some(r) => r,
             None => self.renderer.insert(ViewRenderer::new(Gpu::shared().map_err(|e| format!("the 3D view can't draw: {e}"))?)),
         };
-        let overlay = Overlay { strokes: &self.strokes, scale: self.scale };
-        let frame = Frame { width: self.width, height: self.height, scene: &self.scene, camera: &self.camera, style: &self.style, overlay: &overlay };
+        let overlay = Overlay { strokes: &self.strokes, scale: self.scale, gizmo };
+        let frame = Frame { width: self.width, height: self.height, scene: &scene, camera: &self.camera, style: &self.style, overlay: &overlay };
         match renderer.present(surface, &frame) {
             Ok(drew) => {
                 if drew {
@@ -378,6 +492,7 @@ impl ViewState {
             "error": self.error,
             "surface": self.surface.is_some(),
             "pen_test": self.pen_test,
+            "tool": self.tool.name(),
             "strokes": self.strokes.len(),
             "pen": {
                 "seen": self.pen.seen,
@@ -420,7 +535,7 @@ impl ViewState {
         }
         (p.seen, p.pressure, p.tilt_x, p.tilt_y, p.last_ns) = (true, s.pressure, s.tilt_x, s.tilt_y, s.time_ns);
         // Palms near a pen don't count as fingers, so any finger already down is let go.
-        self.pointers.retain(|_, ptr| ptr.device != Device::Touch);
+        self.drop_touches();
         match s.phase {
             Phase::Down => self.pen_down = true,
             Phase::Up | Phase::Cancel => self.pen_down = false,
@@ -466,32 +581,60 @@ impl ViewState {
     fn touch_sample(&mut self, s: &InputSample) {
         let pen_near = self.pen_down || (self.pen.seen && s.time_ns.saturating_sub(self.pen.last_ns) < PALM_NS);
         if pen_near {
-            self.pointers.retain(|_, p| p.device != Device::Touch);
+            self.drop_touches();
             return;
         }
         match s.phase {
             Phase::Down => {
                 let mut finger = Pointer::down(Device::Touch, s, input::PRIMARY);
-                // A second finger makes a gesture, so neither is a tap.
+                let alone = !self.pointers.values().any(|p| p.device == Device::Touch);
+                // A second finger makes a gesture, so neither is a tap, and it lets go of any handle.
                 for other in self.pointers.values_mut().filter(|p| p.device == Device::Touch) {
                     other.moved = true;
                     finger.moved = true;
                 }
+                if alone && self.begin_handle(s) {
+                    finger.moved = true;
+                } else {
+                    self.cancel_handle(None);
+                }
                 self.pointers.insert(s.pointer, finger);
             }
-            Phase::Move => self.touch_move(s),
+            Phase::Move => {
+                if self.follow_handle(s) {
+                    let scale = self.scale;
+                    if let Some(p) = self.pointers.get_mut(&s.pointer) {
+                        p.track(s.x, s.y, scale);
+                    }
+                } else {
+                    self.touch_move(s);
+                }
+            }
             Phase::Up => {
+                let handled = self.end_handle(s);
                 if let Some(finger) = self.pointers.remove(&s.pointer)
                     && !finger.moved
+                    && !handled
                 {
                     self.click(s.x, s.y, false);
                 }
             }
             Phase::Cancel => {
+                self.cancel_handle(Some(s.pointer));
                 self.pointers.remove(&s.pointer);
             }
             _ => {}
         }
+    }
+
+    /// Lets go of every finger, and of a handle a finger was dragging.
+    fn drop_touches(&mut self) {
+        if let Some(h) = self.handle
+            && self.pointers.get(&h.pointer).is_some_and(|p| p.device == Device::Touch)
+        {
+            self.cancel_handle(None);
+        }
+        self.pointers.retain(|_, p| p.device != Device::Touch);
     }
 
     fn touch_move(&mut self, s: &InputSample) {
@@ -536,10 +679,21 @@ impl ViewState {
     fn drag(&mut self, s: &InputSample, buttons: u32) {
         match s.phase {
             Phase::Down => {
-                self.pointers.insert(s.pointer, Pointer::down(s.device, s, buttons));
+                let mut pointer = Pointer::down(s.device, s, buttons);
+                // Only the primary button, with no Ctrl, takes a handle; the others always move the view.
+                if buttons == input::PRIMARY && s.flags & input::CTRL == 0 && self.begin_handle(s) {
+                    pointer.moved = true;
+                }
+                self.pointers.insert(s.pointer, pointer);
             }
             Phase::Move => {
                 let scale = self.scale;
+                if self.follow_handle(s) {
+                    if let Some(p) = self.pointers.get_mut(&s.pointer) {
+                        p.track(s.x, s.y, scale);
+                    }
+                    return;
+                }
                 let Some(p) = self.pointers.get_mut(&s.pointer) else { return };
                 let (dx, dy) = ((s.x - p.x) / scale, (s.y - p.y) / scale);
                 p.track(s.x, s.y, scale);
@@ -558,6 +712,10 @@ impl ViewState {
                 self.dirty = true;
             }
             Phase::Up => {
+                if self.end_handle(s) {
+                    self.pointers.remove(&s.pointer);
+                    return;
+                }
                 let Some(p) = self.pointers.remove(&s.pointer) else { return };
                 // Only the primary button clicks: the others, the pen's barrel and Ctrl are for moving the view.
                 let primary_only = p.buttons & input::PRIMARY != 0 && p.buttons & (input::SECONDARY | input::MIDDLE | input::BARREL) == 0;
@@ -566,6 +724,7 @@ impl ViewState {
                 }
             }
             Phase::Cancel => {
+                self.cancel_handle(Some(s.pointer));
                 self.pointers.remove(&s.pointer);
             }
             _ => {}

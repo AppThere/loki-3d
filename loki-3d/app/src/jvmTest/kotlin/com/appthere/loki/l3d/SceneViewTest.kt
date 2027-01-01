@@ -51,6 +51,17 @@ class SceneViewTest {
         }
     }
 
+    @Test
+    fun theToolPickedShowsInTheStats() {
+        val engine = assertNotNull(openEngine(), "the engine library did not load")
+        SceneClient(engine).use { c ->
+            val view = c.attachView(320, 200, 1f, LightView.toStyle())
+            assertEquals("select", c.viewStats(view).tool)
+            c.execute("view.tool", buildJsonObject { put("tool", "rotate") })
+            assertEquals("rotate", c.viewStats(view).tool, "the tool buttons read which one is on from here")
+        }
+    }
+
     // Android's pen lean (radians from upright, and the direction it leans, clockwise from up the screen) read as the
     // engine takes it, so a pen leaning right reads as x tilt and one leaning down the screen as y tilt.
     @Test
