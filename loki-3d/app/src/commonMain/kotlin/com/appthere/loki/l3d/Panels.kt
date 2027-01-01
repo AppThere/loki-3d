@@ -1,0 +1,243 @@
+package com.appthere.loki.l3d
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.appthere.loki.kit.formatNumber
+import com.appthere.loki.kit.tr
+import com.appthere.loki.kit.trf
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.Lucide
+import kotlin.math.abs
+
+// The dock's panels: the scene's objects as a tree, the picked object's properties, and the undo history. Each
+// change is an engine command, so the CLI and agents can make every change these panels make.
+
+/**
+ * [objects] in the order the tree shows them, each with its depth: every object under its parent, in the scene's
+ * order. An object whose parent is missing, or whose parents loop, shows at the top, so none is ever hidden.
+ */
+internal fun treeOrder(objects: List<SceneObject>): List<Pair<SceneObject, Int>> {
+    val ids = objects.mapTo(HashSet()) { it.id }
+    val children = objects.groupBy { o -> o.parent?.takeIf { it in ids && it != o.id } }
+    val out = ArrayList<Pair<SceneObject, Int>>(objects.size)
+    val seen = HashSet<Long>()
+    fun walk(o: SceneObject, depth: Int) {
+        if (!seen.add(o.id)) return
+        out.add(o to depth)
+        children[o.id].orEmpty().forEach { walk(it, depth + 1) }
+    }
+    children[null].orEmpty().forEach { walk(it, 0) }
+    // What is left sits in a loop of parents: show it at the top rather than not at all.
+    objects.filter { it.id !in seen }.forEach { walk(it, 0) }
+    return out
+}
+
+/** The scene's objects, one row each under its parent; a row selects its object. */
+@Composable
+internal fun Outliner(objects: List<SceneObject>, onSelect: (Long?) -> Unit, modifier: Modifier) {
+    if (objects.isEmpty()) {
+        Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.Top) {
+            Text(tr("The scene is empty. Add a sphere or an empty with the buttons above."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        return
+    }
+    val rows = treeOrder(objects)
+    val selectedCount = objects.count { it.selected }
+    LazyColumn(modifier.fillMaxSize()) {
+        items(rows, key = { it.first.id }) { (o, depth) ->
+            val isSelected = o.selected
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+                    // A selected row clicked on its own clears the selection; otherwise the row becomes the selection.
+                    .clickable(onClickLabel = tr("Select")) { onSelect(if (isSelected && selectedCount == 1) null else o.id) }
+                    .semantics { this.selected = isSelected }
+                    .padding(start = 12.dp + 16.dp * depth.coerceAtMost(MAX_INDENT), end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(o.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                // Selected rows carry a tick too, so the selection never shows by colour alone.
+                if (isSelected) Icon(Lucide.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+/** Deeper levels than this stay at this indent, so a deep tree still fits the dock. */
+private const val MAX_INDENT = 6
+
+/**
+ * The [active] object's name and place relative to its parent. A field changes the object when it is let go or
+ * Done is pressed, one undo step each; a value the engine refuses (a scale of 0) shows in the status bar.
+ */
+@Composable
+internal fun Properties(active: SceneObject?, selectedCount: Int, run: (String, Map<String, Any>) -> Unit, modifier: Modifier) {
+    if (active == null) {
+        Column(modifier.fillMaxSize().padding(12.dp)) {
+            Text(tr("Select an object to see its name and place."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        return
+    }
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (selectedCount > 1) {
+            Text(
+                trf("{count} objects are selected; these are the one picked last.", "count" to selectedCount),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        NameField(active) { run("object.rename", mapOf("id" to active.id, "name" to it)) }
+        Text(
+            active.triangles?.let { trf("{kind}, {count} triangles", "kind" to kindName(active.kind), "count" to it) } ?: kindName(active.kind),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+        )
+        Vec3Fields(active.id, tr("Position"), active.translation, "") { run("object.setTransform", mapOf("id" to active.id, "translation" to it)) }
+        Vec3Fields(active.id, tr("Rotation"), active.rotation, "°") { run("object.setTransform", mapOf("id" to active.id, "rotation" to it)) }
+        Vec3Fields(active.id, tr("Scale"), active.scale, "") { run("object.setTransform", mapOf("id" to active.id, "scale" to it)) }
+    }
+}
+
+private fun kindName(kind: String): String = when (kind) {
+    "mesh" -> tr("Mesh")
+    "empty" -> tr("Empty")
+    else -> kind.replaceFirstChar { it.uppercase() }
+}
+
+@Composable
+private fun NameField(o: SceneObject, onRename: (String) -> Unit) {
+    var text by remember(o.id, o.name) { mutableStateOf(o.name) }
+    fun commit() {
+        val name = text.trim()
+        if (name.isNotEmpty() && name != o.name) onRename(name) else text = o.name
+    }
+    OutlinedTextField(
+        text, { text = it }, singleLine = true, label = { Text(tr("Name")) },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { commit() }),
+        modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) commit() },
+    )
+}
+
+/** Three fields, X, Y and Z, under [label]; [onCommit] gets all three when one of them changes. */
+@Composable
+private fun Vec3Fields(id: Long, label: String, value: List<Double>, unit: String, onCommit: (List<Double>) -> Unit) {
+    Text(label, style = MaterialTheme.typography.labelLarge)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("X", "Y", "Z").forEachIndexed { i, axis ->
+            NumberField(id, axis, trf("{axis} {property}", "axis" to axis, "property" to label.lowercase()), value[i], unit, Modifier.weight(1f)) { v ->
+                onCommit(value.toMutableList().also { it[i] = v })
+            }
+        }
+    }
+}
+
+/**
+ * A number to type, shown to three places. Its accessible [name] starts with its visible [axis]. A value that
+ * isn't a number puts the field back as it was; an unchanged one sends nothing.
+ */
+@Composable
+private fun NumberField(id: Long, axis: String, name: String, value: Double, unit: String, modifier: Modifier, onCommit: (Double) -> Unit) {
+    val shown = formatNumber(value, 3)
+    var text by remember(id, shown) { mutableStateOf(shown) }
+    fun commit() {
+        val v = text.trim().replace(',', '.').toDoubleOrNull()
+        if (v != null && v.isFinite() && abs(v - value) > 1e-9) onCommit(v)
+        // Until the engine answers, and for good if it refuses the value, the field shows the object as it is.
+        text = shown
+    }
+    OutlinedTextField(
+        text, { text = it }, singleLine = true, label = { Text(axis) },
+        suffix = if (unit.isNotEmpty()) ({ Text(unit) }) else null,
+        isError = text.trim().replace(',', '.').toDoubleOrNull() == null,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { commit() }),
+        modifier = modifier.semantics { contentDescription = name }.onFocusChanged { if (!it.isFocused) commit() },
+    )
+}
+
+/**
+ * The steps undo can take back, oldest first, then those redo can make again. The row for where the scene is now
+ * carries a tick; a tap on another row undoes or redoes to it.
+ */
+@Composable
+internal fun History(undo: List<String>, redo: List<String>, onUndo: (Int) -> Unit, onRedo: (Int) -> Unit, modifier: Modifier) {
+    if (undo.isEmpty() && redo.isEmpty()) {
+        Column(modifier.fillMaxSize().padding(12.dp)) {
+            Text(tr("Nothing to undo yet. Each change to the scene shows here."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        return
+    }
+    // The start, every step done, then the undone ones, the next to redo first.
+    val rows = buildList {
+        add(HistoryRow(tr("The start"), undo = undo.size, redo = 0))
+        undo.forEachIndexed { i, label -> add(HistoryRow(tr(label), undo = undo.size - 1 - i, redo = 0)) }
+        redo.asReversed().forEachIndexed { i, label -> add(HistoryRow(tr(label), undo = 0, redo = i + 1)) }
+    }
+    val undone = tr("Undone")
+    LazyColumn(modifier.fillMaxSize()) {
+        items(rows) { row ->
+            val here = row.undo == 0 && row.redo == 0
+            val isUndone = row.redo > 0
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(if (here) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+                    .clickable(enabled = !here, onClickLabel = if (isUndone) tr("Redo to here") else tr("Undo to here")) {
+                        if (row.redo > 0) onRedo(row.redo) else onUndo(row.undo)
+                    }
+                    .semantics {
+                        selected = here
+                        if (isUndone) stateDescription = undone
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    row.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    // Undone steps are in italics as well as fainter, so colour is never the only sign.
+                    fontStyle = if (isUndone) FontStyle.Italic else FontStyle.Normal,
+                    color = if (isUndone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                if (here) Icon(Lucide.Check, contentDescription = null, modifier = Modifier.size(16.dp)) else Spacer(Modifier.width(16.dp))
+            }
+        }
+    }
+}
+
+/** One row of the history: how many undos, or redos, bring the scene to it. */
+private data class HistoryRow(val label: String, val undo: Int, val redo: Int)

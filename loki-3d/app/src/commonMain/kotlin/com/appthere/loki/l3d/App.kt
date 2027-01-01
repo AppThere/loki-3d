@@ -1,9 +1,6 @@
 package com.appthere.loki.l3d
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,8 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
@@ -28,10 +23,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.appthere.loki.kit.CanvasWorkspace
+import com.appthere.loki.kit.Chord
+import com.appthere.loki.kit.chordOf
 import com.appthere.loki.kit.CraftTheme
 import com.appthere.loki.kit.DockPanel
 import com.appthere.loki.kit.DocumentTab
@@ -40,6 +38,8 @@ import com.appthere.loki.kit.RailTool
 import com.appthere.loki.kit.StatusBar
 import com.appthere.loki.kit.ToolRail
 import com.appthere.loki.kit.craftTypography
+import com.appthere.loki.kit.isShortcutChord
+import com.appthere.loki.kit.parseShortcuts
 import com.appthere.loki.kit.tr
 import com.appthere.loki.kit.trf
 import com.composables.icons.lucide.Box
@@ -48,6 +48,7 @@ import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Grid3x3
 import com.composables.icons.lucide.Hand
+import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Maximize
@@ -55,11 +56,14 @@ import com.composables.icons.lucide.Move
 import com.composables.icons.lucide.MousePointer2
 import com.composables.icons.lucide.PenLine
 import com.composables.icons.lucide.PersonStanding
+import com.composables.icons.lucide.Redo2
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Rotate3d
 import com.composables.icons.lucide.Scaling
 import com.composables.icons.lucide.Shapes
+import com.composables.icons.lucide.SlidersHorizontal
 import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.Undo2
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -107,6 +111,7 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
     var message by remember { mutableStateOf(if (engine == null) tr("The engine library is missing, so nothing can run. Build it with scripts/build-desktop.sh.") else "") }
     var isError by remember { mutableStateOf(engine == null) }
     var openPanel by remember { mutableStateOf<String?>("outliner") }
+    var shortcuts by remember { mutableStateOf(emptyMap<Chord, String>()) }
     val scope = rememberCoroutineScope()
 
     // Every change goes through a command; the window then reads the engine again.
@@ -135,6 +140,19 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
         }
     }
 
+    // Runs [command] [times] times in a row, then reads the engine once: undo or redo to a step of the history.
+    fun runTimes(command: String, times: Int, done: String) {
+        val c = client ?: return
+        if (times <= 0) return
+        scope.launch {
+            val result = withContext(Dispatchers.Default) { runCatching { repeat(times) { c.execute(command) } } }
+            // A run that failed part way still leaves the scene at a step of the history: show which.
+            withContext(Dispatchers.Default) { runCatching { c.read() } }.onSuccess { state = it }
+            result.onSuccess { message = done; isError = false }
+                .onFailure { message = it.message ?: tr("The engine refused that."); isError = true }
+        }
+    }
+
     // Reads the engine again without running anything: after a click in the view, which the engine turns into a
     // selection when it is next called.
     fun refresh() {
@@ -149,16 +167,42 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
         withContext(Dispatchers.Default) { runCatching { c.read() } }
             .onSuccess { state = it }
             .onFailure { message = it.message ?: ""; isError = true }
+        // The engine's own shortcuts for the commands that act on the whole window, wherever the focus is.
+        withContext(Dispatchers.Default) { runCatching { parseShortcuts(c.commands()) } }
+            .onSuccess { all -> shortcuts = all.filterValues { it in WINDOW_SHORTCUTS } }
     }
+
+    fun undoLabel(): String = state.undo.lastOrNull()?.let { trf("Undo {step}", "step" to tr(it)) } ?: tr("Undo")
+    fun redoLabel(): String = state.redo.lastOrNull()?.let { trf("Redo {step}", "step" to tr(it)) } ?: tr("Redo")
+    fun undo() = run("edit.undo", done = state.undo.lastOrNull()?.let { trf("Undid {step}.", "step" to tr(it)) }.orEmpty())
+    fun redo() = run("edit.redo", done = state.redo.lastOrNull()?.let { trf("Redid {step}.", "step" to tr(it)) }.orEmpty())
 
     val outliner = DockPanel("outliner", tr("Outliner"), Lucide.Layers) { modifier ->
         Outliner(state.objects, onSelect = { id -> if (id == null) run("object.selectNone") else run("object.select", mapOf("ids" to listOf(id))) }, modifier)
+    }
+    val properties = DockPanel("properties", tr("Properties"), Lucide.SlidersHorizontal) { modifier ->
+        val active = state.objects.firstOrNull { it.id == state.active && it.selected }
+        Properties(active, state.objects.count { it.selected }, run = { command, params -> run(command, params) }, modifier)
+    }
+    val history = DockPanel("history", tr("History"), Lucide.History) { modifier ->
+        History(
+            state.undo, state.redo,
+            onUndo = { n -> runTimes("edit.undo", n, trf("Undid {count} steps.", "count" to n)) },
+            onRedo = { n -> runTimes("edit.redo", n, trf("Redid {count} steps.", "count" to n)) },
+            modifier,
+        )
     }
 
     CanvasWorkspace(
         menuBar = {
             Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(APP_NAME, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                IconButton(onClick = { undo() }, enabled = client != null && "edit.undo" !in state.disabled) {
+                    Icon(Lucide.Undo2, contentDescription = undoLabel(), modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { redo() }, enabled = client != null && "edit.redo" !in state.disabled) {
+                    Icon(Lucide.Redo2, contentDescription = redoLabel(), modifier = Modifier.size(18.dp))
+                }
                 IconButton(onClick = { run("object.addEmpty", done = tr("Added an empty.")) }, enabled = client != null) {
                     Icon(Lucide.Plus, contentDescription = tr("Add empty"), modifier = Modifier.size(18.dp))
                 }
@@ -246,7 +290,8 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                 modifier = modifier,
             )
         },
-        panels = listOf(outliner),
+        panels = listOf(outliner, properties, history),
+        panelGroups = listOf(listOf("outliner", "properties", "history")),
         openPanel = openPanel,
         onOpenPanel = { openPanel = it },
         statusBar = {
@@ -270,38 +315,25 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
             }
             StatusBar(segments, message, isError)
         },
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).onKeyEvent { e ->
+            // Keys a focused field or the 3D view didn't take: undo, redo and selecting, by the engine's shortcuts.
+            val id = chordOf(e)?.takeIf { isShortcutChord(it) }?.let { shortcuts[it] } ?: return@onKeyEvent false
+            if (client == null || id in state.disabled) return@onKeyEvent false
+            when (id) {
+                "edit.undo" -> undo()
+                "edit.redo" -> redo()
+                else -> run(id)
+            }
+            true
+        },
     )
 }
+
+/** The engine commands whose shortcuts work anywhere in the window: none needs an object or a file named. */
+private val WINDOW_SHORTCUTS = setOf("edit.undo", "edit.redo", "object.selectAll", "object.selectNone")
 
 /** [v] with one decimal place, the same on every platform. */
 private fun oneDecimal(v: Double): String {
     val tenths = (v * 10).roundToInt()
     return "${tenths / 10}.${kotlin.math.abs(tenths % 10)}"
-}
-
-/** The scene's objects, one row each; a row selects its object for Delete. */
-@Composable
-private fun Outliner(objects: List<SceneObject>, onSelect: (Long?) -> Unit, modifier: Modifier) {
-    if (objects.isEmpty()) {
-        Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.Top) {
-            Text(tr("The scene is empty. Add a sphere or an empty with the buttons above."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        }
-        return
-    }
-    LazyColumn(modifier.fillMaxSize()) {
-        items(objects, key = { it.id }) { o ->
-            val isSelected = o.selected
-            Row(
-                Modifier.fillMaxWidth()
-                    .background(if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
-                    // A selected row clicked on its own clears the selection; otherwise the row becomes the selection.
-                    .clickable { onSelect(if (isSelected && objects.count { it.selected } == 1) null else o.id) }
-                    .semantics { this.selected = isSelected }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Text(o.name, style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-    }
 }

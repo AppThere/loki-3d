@@ -32,8 +32,12 @@ draws straight onto a window surface of its own.
   `object.scale` undo step. A drag that misses the handles still moves the camera. Each view has its own shading
   (`view.shading`, and the buttons over the view): solid faces, a wireframe of the triangles' edges, solid faces with
   their edges, or see-through faces with their edges, which show what is behind or inside a mesh.
-- The window (`loki-3d/`) shows the view with the mode rail, an outliner and a status bar that gives the frame time,
-  the triangles drawn and the pen's last reading. Arrow keys orbit, plus and minus zoom, and Home frames everything.
+- The window (`loki-3d/`) shows the view with the mode rail, three panels in the dock and a status bar that gives the
+  frame time, the triangles drawn and the pen's last reading. The outliner lists the objects as a tree and selects
+  them; Properties renames the object picked last and types its position, rotation and scale (`object.rename`,
+  `object.setTransform`); History lists the undo steps and undoes or redoes to any of them. Undo and redo are also
+  buttons and the engine's shortcuts (Ctrl+Z, Ctrl+Shift+Z). In the view, arrow keys orbit, plus and minus zoom,
+  Home frames everything and Delete deletes the selection.
   On Android the view is a `SurfaceView` the engine draws on, and its touch, pen, hover and wheel events go to the
   engine straight from Android's MotionEvents, with every batched sample and the pen's tilt and hover distance. That
   path hasn't been tried on a device yet.

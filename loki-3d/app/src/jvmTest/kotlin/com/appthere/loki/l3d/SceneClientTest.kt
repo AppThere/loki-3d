@@ -5,7 +5,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 // Drives the real engine (target/release/libl3d_ffi, rebuilt before the tests), so the window's reading of the
 // engine's replies breaks here when the engine's JSON changes.
@@ -30,6 +32,26 @@ class SceneClientTest {
             assertTrue(c.read().objects.single().selected, "a new object is selected")
             c.execute("object.selectNone")
             assertTrue(c.read().objects.none { it.selected })
+        }
+    }
+
+    @Test
+    fun aChangedPlaceShowsAndUndoingItPutsItBack() {
+        val engine = assertNotNull(openEngine(), "the engine library did not load")
+        SceneClient(engine).use { c ->
+            c.execute("object.addEmpty")
+            val added = c.read()
+            val id = added.objects.single().id
+            assertEquals(id, added.active, "the new object is the one whose properties show")
+            c.execute("object.setTransform", buildJsonObject { put("id", id); putJsonArray("translation") { add(1.0); add(2.0); add(3.0) } })
+            val moved = c.read()
+            assertEquals(listOf(1.0, 2.0, 3.0), moved.objects.single().translation)
+            assertTrue(moved.undo.size > added.undo.size, "the change is a step to undo")
+            c.execute("edit.undo")
+            val undone = c.read()
+            assertEquals(added.objects.single().translation, undone.objects.single().translation)
+            assertEquals(added.undo, undone.undo)
+            assertTrue(undone.redo.isNotEmpty(), "the undone change can be made again")
         }
     }
 
