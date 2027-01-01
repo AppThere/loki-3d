@@ -12,7 +12,7 @@ Phase 0 of the plan is done and phase 1 is under way. The 3D view draws and orbi
 draws straight onto a window surface of its own.
 
 - `l3d-core` holds the scene: objects with ids, names, transforms and parents. Objects are empties or meshes.
-- `l3d-mesh` holds triangle meshes. So far it makes icospheres, up to 1.3 million triangles for the plan's speed test.
+- `l3d-mesh` holds triangle meshes, which it makes icospheres of, up to 1.3 million triangles for the plan's speed test. It also holds the editable mesh that phase 2's tools will work on: faces of any number of sides, with the links from each edge to its faces and from each vertex to its edges, so a tool can walk from one element to the next.
 - `l3d-render` draws a view with wgpu: meshes, the ground grid and its axes, empties, and the pen test's strokes. It
   draws off screen and reads the pixels back, the plan's desktop path, or onto a window surface, Android's path.
 - `l3d-modifiers` smooths a polygon cage with Catmull-Clark subdivision through Pixar's OpenSubdiv. The rest of the

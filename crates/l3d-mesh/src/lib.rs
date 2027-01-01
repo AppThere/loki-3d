@@ -1,16 +1,19 @@
-//! Meshes: a compact triangle mesh for drawing and files now, and the editable mesh later.
+//! Meshes: a compact triangle mesh for drawing and files, and the editable mesh that edit tools work on.
 //!
 //! [`TriMesh`] is the compact form: shared vertices with normals, and three indices per triangle. The viewport draws
 //! it, and phase 0 of the plan uses [`TriMesh::icosphere`] to measure the viewport with a mesh of up to 1.3 million
 //! triangles.
 //!
-//! The editable mesh is not written yet (phase 2): a radial-edge structure that knows which faces share an edge and
-//! which loops pass through a vertex, so edit tools can walk it. It is designed from published papers, such as
-//! Weiler's on the radial-edge structure, never from another program's source.
+//! [`EditMesh`] is the editable mesh: a radial-edge structure that knows which faces share an edge and which edges
+//! meet at a vertex, so edit tools can walk it. It is designed from published papers, such as Weiler's on the
+//! radial-edge structure, never from another program's source.
 
 use std::collections::HashMap;
 
 use glam::Vec3;
+
+mod edit;
+pub use edit::{EdgeId, EditMesh, FaceId, VertId};
 
 /// The finest icosphere [`TriMesh::icosphere`] builds: 20 × 4⁸ = 1,310,720 triangles, past the plan's 1M test.
 pub const MAX_ICOSPHERE_DETAIL: u32 = 8;
