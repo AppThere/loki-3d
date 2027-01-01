@@ -7,8 +7,8 @@
 //! same as TextureCraft's).
 //!
 //! * [`Gpu::shared`] opens the one GPU device every view shares, the first time a view is drawn.
-//! * [`ViewRenderer`] draws one view: [`ViewRenderer::render`] takes a [`RenderScene`], an [`OrbitCamera`], a
-//!   [`Style`] and an [`Overlay`] and answers an [`Image`].
+//! * [`ViewRenderer`] draws one view: [`ViewRenderer::render`] takes a [`Frame`] (a [`RenderScene`], an
+//!   [`OrbitCamera`], a [`Style`], a [`Shading`] and an [`Overlay`]) and answers an [`Image`].
 //! * [`RenderScene::pick`] answers which object is under a point of the view, for clicking to select.
 //! * [`Gizmo`] is the set of handles for moving, turning and scaling the selection by dragging, and
 //!   [`RenderScene::edited`] shows a drag on them before the engine makes it.
@@ -94,6 +94,43 @@ impl RenderScene {
     }
 }
 
+/// How a view draws meshes. Each view has its own, so one view can show edges while another shows solid faces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shading {
+    /// Lit faces.
+    #[default]
+    Solid,
+    /// Only the triangles' edges, in the mesh's colour, with everything behind them showing through.
+    Wireframe,
+    /// Lit faces with their triangles' edges drawn over them.
+    Edges,
+    /// See-through faces with their edges, so what is behind or inside a mesh shows.
+    XRay,
+}
+
+impl Shading {
+    pub const ALL: [Shading; 4] = [Shading::Solid, Shading::Wireframe, Shading::Edges, Shading::XRay];
+
+    /// The name commands and the stats use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Shading::Solid => "solid",
+            Shading::Wireframe => "wireframe",
+            Shading::Edges => "edges",
+            Shading::XRay => "xray",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// Whether meshes are drawn with their edges.
+    pub(crate) fn edges(self) -> bool {
+        self != Shading::Solid
+    }
+}
+
 /// An sRGB colour, each channel 0 to 1, as the front end's theme gives it.
 pub type Rgb = [f32; 3];
 
@@ -109,6 +146,8 @@ pub struct Style {
     /// The Z axis line on the ground.
     pub axis_z: Rgb,
     pub mesh: Rgb,
+    /// Edges drawn over lit faces, in the edges shading.
+    pub wire: Rgb,
     pub empty: Rgb,
     /// What is selected: selected meshes are tinted with it and outlined by their bounding box in it.
     pub selected: Rgb,
@@ -127,6 +166,7 @@ impl Default for Style {
             axis_y: [0.42, 0.70, 0.35],
             axis_z: [0.33, 0.52, 0.82],
             mesh: [0.72, 0.73, 0.75],
+            wire: [0.20, 0.21, 0.24],
             empty: [0.85, 0.85, 0.85],
             selected: [0.94, 0.63, 0.25],
             stroke: [0.52, 0.69, 0.87],

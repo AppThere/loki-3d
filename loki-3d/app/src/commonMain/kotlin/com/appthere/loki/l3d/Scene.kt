@@ -35,6 +35,8 @@ data class ViewStats(
     val penTest: Boolean = false,
     /** What a drag in the view does: `select`, or `move`, `rotate` or `scale` with the selection's handles. */
     val tool: String = "select",
+    /** How the view draws meshes: `solid`, `wireframe`, `edges` or `xray`. */
+    val shading: String = "solid",
     val penSeen: Boolean = false,
     val pressure: Double = 0.0,
     val tiltX: Double = 0.0,
@@ -98,6 +100,7 @@ class SceneClient(transport: EngineTransport) : EngineClient(transport) {
             error = o["error"].text(),
             penTest = o["pen_test"]?.jsonPrimitive?.booleanOrNull ?: false,
             tool = o["tool"]?.jsonPrimitive?.contentOrNull ?: "select",
+            shading = o["shading"]?.jsonPrimitive?.contentOrNull ?: "solid",
             penSeen = pen?.get("seen")?.jsonPrimitive?.booleanOrNull ?: false,
             pressure = pen?.get("pressure").double(),
             tiltX = pen?.get("tilt_x").double(),

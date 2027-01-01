@@ -1,6 +1,6 @@
 //! One view's renderer: its targets, pipelines and the meshes it has on the GPU.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -8,7 +8,7 @@ use glam::Vec3;
 use l3d_mesh::TriMesh;
 use wgpu::util::DeviceExt;
 
-use crate::{Gizmo, Gpu, Handle, Image, OrbitCamera, Overlay, RenderScene, Rgb, Screen, Style, Tool, ViewSurface};
+use crate::{Gizmo, Gpu, Handle, Image, OrbitCamera, Overlay, RenderScene, Rgb, Screen, Shading, Style, Tool, ViewSurface};
 
 pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -31,6 +31,7 @@ struct ObjectUniform {
     model: [[f32; 4]; 4],
     normal: [[f32; 4]; 4],
     color: [f32; 4],
+    edge: [f32; 4],
 }
 
 #[repr(C)]
@@ -54,6 +55,8 @@ struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    /// Each edge of the mesh's triangles once, as pairs of indices, made the first time a shading shows edges.
+    edges: Option<(wgpu::Buffer, u32)>,
 }
 
 /// The textures a view draws into, for one size.
@@ -83,6 +86,7 @@ pub struct Frame<'a> {
     pub scene: &'a RenderScene,
     pub camera: &'a OrbitCamera,
     pub style: &'a Style,
+    pub shading: Shading,
     pub overlay: &'a Overlay<'a>,
 }
 
@@ -96,6 +100,8 @@ enum Target<'a> {
 pub struct ViewRenderer {
     gpu: Arc<Gpu>,
     mesh_pipeline: wgpu::RenderPipeline,
+    xray_pipeline: wgpu::RenderPipeline,
+    edge_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     camera_buffer: wgpu::Buffer,
@@ -153,9 +159,10 @@ impl ViewRenderer {
             immediate_size: 0,
         });
         let samples = gpu.samples;
-        let depth = |test: bool| wgpu::DepthStencilState {
+        // Whether a pipeline tests depth, and whether it writes it.
+        let depth = |(test, write): (bool, bool)| wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(test),
+            depth_write_enabled: Some(write),
             depth_compare: Some(if test { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
@@ -166,7 +173,7 @@ impl ViewRenderer {
                         fs: &str,
                         buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
                         topology: wgpu::PrimitiveTopology,
-                        depth_test: bool,
+                        depth_test: (bool, bool),
                         blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -174,7 +181,8 @@ impl ViewRenderer {
                 vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), compilation_options: Default::default(), buffers },
                 primitive: wgpu::PrimitiveState {
                     topology,
-                    cull_mode: if topology == wgpu::PrimitiveTopology::TriangleList && depth_test { Some(wgpu::Face::Back) } else { None },
+                    // Only opaque faces are culled: see-through ones show their far side too.
+                    cull_mode: if topology == wgpu::PrimitiveTopology::TriangleList && depth_test.1 { Some(wgpu::Face::Back) } else { None },
                     ..Default::default()
                 },
                 depth_stencil: Some(depth(depth_test)),
@@ -204,16 +212,21 @@ impl ViewRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4],
         })];
-        let tri = wgpu::PrimitiveTopology::TriangleList;
-        let mesh_pipeline = pipeline("mesh", &scene_layout, "mesh_vs", "mesh_fs", &mesh_buffers, tri, true, None);
-        let line_pipeline = pipeline("lines", &flat_layout, "line_vs", "line_fs", &line_buffers, wgpu::PrimitiveTopology::LineList, true, None);
-        let overlay_pipeline =
-            pipeline("overlay", &flat_layout, "overlay_vs", "line_fs", &overlay_buffers, tri, false, Some(wgpu::BlendState::ALPHA_BLENDING));
+        let (tri, lines) = (wgpu::PrimitiveTopology::TriangleList, wgpu::PrimitiveTopology::LineList);
+        let (opaque, behind, over) = ((true, true), (true, false), (false, false));
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        let mesh_pipeline = pipeline("mesh", &scene_layout, "mesh_vs", "mesh_fs", &mesh_buffers, tri, opaque, None);
+        let xray_pipeline = pipeline("x-ray", &scene_layout, "mesh_vs", "xray_fs", &mesh_buffers, tri, behind, blend);
+        let edge_pipeline = pipeline("edges", &scene_layout, "edge_vs", "line_fs", &mesh_buffers, lines, opaque, None);
+        let line_pipeline = pipeline("lines", &flat_layout, "line_vs", "line_fs", &line_buffers, lines, opaque, None);
+        let overlay_pipeline = pipeline("overlay", &flat_layout, "overlay_vs", "line_fs", &overlay_buffers, tri, over, blend);
         let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
         let object_stride = (std::mem::size_of::<ObjectUniform>() as u64).div_ceil(align) * align;
         Self {
             gpu,
             mesh_pipeline,
+            xray_pipeline,
+            edge_pipeline,
             line_pipeline,
             overlay_pipeline,
             camera_buffer,
@@ -231,19 +244,12 @@ impl ViewRenderer {
         &self.gpu
     }
 
-    /// Draws `scene` from `camera` into a view `width` × `height` pixels and reads the pixels back.
-    pub fn render(
-        &mut self,
-        width: u32,
-        height: u32,
-        scene: &RenderScene,
-        camera: &OrbitCamera,
-        style: &Style,
-        overlay: &Overlay<'_>,
-    ) -> Result<Image, String> {
+    /// Draws `frame` off screen and reads the pixels back.
+    pub fn render(&mut self, frame: &Frame<'_>) -> Result<Image, String> {
+        let (width, height) = (frame.width, frame.height);
         self.check_size(width, height)?;
         self.ensure_targets(width, height, true);
-        let mut encoder = self.encode(&Frame { width, height, scene, camera, style, overlay }, Target::Offscreen)?;
+        let mut encoder = self.encode(frame, Target::Offscreen)?;
         let targets = self.targets.as_ref().ok_or("the view's textures were not made")?;
         let offscreen = targets.offscreen.as_ref().ok_or("the view's textures were not made")?;
         encoder.copy_texture_to_buffer(
@@ -289,9 +295,9 @@ impl ViewRenderer {
 
     /// Records one frame's drawing into a new encoder, with its final colour going to `target`.
     fn encode(&mut self, frame: &Frame<'_>, target: Target<'_>) -> Result<wgpu::CommandEncoder, String> {
-        let Frame { width, height, scene, camera, style, overlay } = *frame;
-        self.upload_meshes(scene);
-        let has_objects = self.write_objects(scene, style);
+        let Frame { width, height, scene, camera, style, shading, overlay } = *frame;
+        self.upload_meshes(scene, shading);
+        let has_objects = self.write_objects(scene, style, shading);
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
 
@@ -356,21 +362,35 @@ impl ViewRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.camera_group, &[]);
-            if let (true, Some((_, group, _))) = (has_objects, &self.objects) {
-                pass.set_pipeline(&self.mesh_pipeline);
-                for (i, instance) in scene.meshes.iter().enumerate() {
-                    let Some(gpu_mesh) = self.meshes.get(&mesh_key(&instance.mesh)) else { continue };
-                    let offset = u32::try_from(i as u64 * self.object_stride).map_err(|_| "too many objects to draw")?;
-                    pass.set_bind_group(1, group, &[offset]);
-                    pass.set_vertex_buffer(0, gpu_mesh.vertices.slice(..));
-                    pass.set_index_buffer(gpu_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
-                }
+            let objects = self.objects.as_ref().filter(|_| has_objects).map(|(_, group, _)| group);
+            // Opaque faces first, then the grid and axes, then see-through faces over both, then edges on top.
+            let faces = match shading {
+                Shading::Solid | Shading::Edges => Some(&self.mesh_pipeline),
+                Shading::Wireframe | Shading::XRay => None,
+            };
+            if let (Some(group), Some(pipeline)) = (objects, faces) {
+                pass.set_pipeline(pipeline);
+                self.draw_faces(&mut pass, scene, group)?;
             }
             if let Some(buffer) = &line_buffer {
                 pass.set_pipeline(&self.line_pipeline);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..count(lines.len())?, 0..1);
+            }
+            if let (Some(group), Shading::XRay) = (objects, shading) {
+                pass.set_pipeline(&self.xray_pipeline);
+                self.draw_faces(&mut pass, scene, group)?;
+            }
+            if let (Some(group), true) = (objects, shading.edges()) {
+                pass.set_pipeline(&self.edge_pipeline);
+                for (i, instance) in scene.meshes.iter().enumerate() {
+                    let Some(gpu_mesh) = self.meshes.get(&mesh_key(&instance.mesh)) else { continue };
+                    let Some((edges, edge_count)) = &gpu_mesh.edges else { continue };
+                    pass.set_bind_group(1, group, &[self.object_offset(i)?]);
+                    pass.set_vertex_buffer(0, gpu_mesh.vertices.slice(..));
+                    pass.set_index_buffer(edges.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*edge_count, 0, 0..1);
+                }
             }
             if let Some(buffer) = &overlay_buffer {
                 pass.set_pipeline(&self.overlay_pipeline);
@@ -379,6 +399,23 @@ impl ViewRenderer {
             }
         }
         Ok(encoder)
+    }
+
+    /// Draws every mesh's triangles with the pipeline already set.
+    fn draw_faces(&self, pass: &mut wgpu::RenderPass<'_>, scene: &RenderScene, group: &wgpu::BindGroup) -> Result<(), String> {
+        for (i, instance) in scene.meshes.iter().enumerate() {
+            let Some(gpu_mesh) = self.meshes.get(&mesh_key(&instance.mesh)) else { continue };
+            pass.set_bind_group(1, group, &[self.object_offset(i)?]);
+            pass.set_vertex_buffer(0, gpu_mesh.vertices.slice(..));
+            pass.set_index_buffer(gpu_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
+        }
+        Ok(())
+    }
+
+    /// Where mesh `i`'s slot starts in the objects buffer.
+    fn object_offset(&self, i: usize) -> Result<u32, String> {
+        u32::try_from(i as u64 * self.object_stride).map_err(|_| "too many objects to draw".to_owned())
     }
 
     fn ensure_targets(&mut self, width: u32, height: u32, offscreen: bool) {
@@ -418,13 +455,17 @@ impl ViewRenderer {
         self.targets = Some(Targets { width, height, msaa, depth, offscreen });
     }
 
-    /// Uploads meshes this renderer hasn't seen and forgets the ones the scene no longer draws.
-    fn upload_meshes(&mut self, scene: &RenderScene) {
+    /// Uploads meshes this renderer hasn't seen and forgets the ones the scene no longer draws. When `shading` shows
+    /// edges, each mesh's edges are uploaded too.
+    fn upload_meshes(&mut self, scene: &RenderScene, shading: Shading) {
         let wanted: HashMap<usize, &Arc<TriMesh>> = scene.meshes.iter().map(|m| (mesh_key(&m.mesh), &m.mesh)).collect();
         self.meshes.retain(|k, _| wanted.contains_key(k));
         let device = &self.gpu.device;
         for (key, mesh) in wanted {
-            if self.meshes.contains_key(&key) {
+            if let Some(gpu_mesh) = self.meshes.get_mut(&key) {
+                if shading.edges() && gpu_mesh.edges.is_none() {
+                    gpu_mesh.edges = edge_buffer(device, mesh);
+                }
                 continue;
             }
             let interleaved: Vec<[f32; 6]> = mesh
@@ -433,9 +474,7 @@ impl ViewRenderer {
                 .zip(mesh.normals.iter().chain(std::iter::repeat(&Vec3::Y)))
                 .map(|(p, n)| [p.x, p.y, p.z, n.x, n.y, n.z])
                 .collect();
-            // Indices past the last vertex would read outside the buffer; such a mesh is drawn without them.
-            let limit = u32::try_from(interleaved.len()).unwrap_or(u32::MAX);
-            let indices: Vec<u32> = mesh.indices.as_chunks::<3>().0.iter().filter(|t| t.iter().all(|&i| i < limit)).flatten().copied().collect();
+            let indices: Vec<u32> = drawable_triangles(mesh).flatten().copied().collect();
             let Ok(index_count) = u32::try_from(indices.len()) else { continue };
             if interleaved.is_empty() || index_count == 0 {
                 continue;
@@ -450,12 +489,13 @@ impl ViewRenderer {
                 contents: bytemuck::cast_slice(&indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            self.meshes.insert(key, GpuMesh { _mesh: Arc::clone(mesh), vertices, indices: index_buffer, index_count });
+            let edges = if shading.edges() { edge_buffer(device, mesh) } else { None };
+            self.meshes.insert(key, GpuMesh { _mesh: Arc::clone(mesh), vertices, indices: index_buffer, index_count, edges });
         }
     }
 
-    /// Writes each mesh's matrices and colour, one slot per mesh, into `objects`; false when there is nothing to draw.
-    fn write_objects(&mut self, scene: &RenderScene, style: &Style) -> bool {
+    /// Writes each mesh's matrices and colours, one slot per mesh, into `objects`; false when there is nothing to draw.
+    fn write_objects(&mut self, scene: &RenderScene, style: &Style, shading: Shading) -> bool {
         if scene.meshes.is_empty() {
             return false;
         }
@@ -488,20 +528,61 @@ impl ViewRenderer {
         let selected = linear(style.selected);
         // A selected mesh keeps a little of its own colour, so its shading still reads under the tint.
         let tinted: [f32; 3] = std::array::from_fn(|i| plain[i] + (selected[i] - plain[i]) * SELECTED_TINT);
+        // Over lit faces, edges are drawn dark so they read against the faces, tinted or not; alone, they take the
+        // mesh's colour, or the selection's.
         let Ok(stride) = usize::try_from(self.object_stride) else { return false };
         let mut bytes = vec![0u8; stride * needed];
         for (slot, instance) in bytes.chunks_exact_mut(stride).zip(&scene.meshes) {
             let color = if instance.selected { tinted } else { plain };
+            let edge = match (shading, instance.selected) {
+                (Shading::Edges, _) => linear(style.wire),
+                (_, true) => selected,
+                (_, false) => plain,
+            };
             let data = ObjectUniform {
                 model: instance.model.to_cols_array_2d(),
                 normal: instance.model.inverse().transpose().to_cols_array_2d(),
                 color: [color[0], color[1], color[2], 1.0],
+                edge: [edge[0], edge[1], edge[2], 1.0],
             };
             slot[..std::mem::size_of::<ObjectUniform>()].copy_from_slice(bytemuck::bytes_of(&data));
         }
         self.gpu.queue.write_buffer(buffer, 0, &bytes);
         true
     }
+}
+
+/// The mesh's triangles that can be drawn: indices past the last vertex would read outside the vertex buffer, so a
+/// triangle with one is left out.
+fn drawable_triangles(mesh: &TriMesh) -> impl Iterator<Item = &[u32; 3]> {
+    let limit = u32::try_from(mesh.positions.len()).unwrap_or(u32::MAX);
+    mesh.indices.as_chunks::<3>().0.iter().filter(move |t| t.iter().all(|&i| i < limit))
+}
+
+/// Each edge of the mesh's drawable triangles once, as index pairs: an edge two triangles share is drawn once.
+fn edge_indices(mesh: &TriMesh) -> Vec<u32> {
+    let mut seen = HashSet::new();
+    let mut edges = Vec::new();
+    for t in drawable_triangles(mesh) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let key = (a.min(b), a.max(b));
+            if a != b && seen.insert(key) {
+                edges.extend([key.0, key.1]);
+            }
+        }
+    }
+    edges
+}
+
+fn edge_buffer(device: &wgpu::Device, mesh: &TriMesh) -> Option<(wgpu::Buffer, u32)> {
+    let edges = edge_indices(mesh);
+    let count = u32::try_from(edges.len()).ok().filter(|&n| n > 0)?;
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("mesh edges"),
+        contents: bytemuck::cast_slice(&edges),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    Some((buffer, count))
 }
 
 /// Which mesh an `Arc` holds: its address, which stays the same for as long as the renderer holds a clone of it.

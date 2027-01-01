@@ -52,13 +52,16 @@ class SceneViewTest {
     }
 
     @Test
-    fun theToolPickedShowsInTheStats() {
+    fun theToolAndShadingPickedShowInTheStats() {
         val engine = assertNotNull(openEngine(), "the engine library did not load")
         SceneClient(engine).use { c ->
             val view = c.attachView(320, 200, 1f, LightView.toStyle())
             assertEquals("select", c.viewStats(view).tool)
             c.execute("view.tool", buildJsonObject { put("tool", "rotate") })
             assertEquals("rotate", c.viewStats(view).tool, "the tool buttons read which one is on from here")
+            assertEquals("solid", c.viewStats(view).shading)
+            c.execute("view.shading", buildJsonObject { put("shading", "xray") })
+            assertEquals("xray", c.viewStats(view).shading, "the shading buttons read which one is on from here")
         }
     }
 

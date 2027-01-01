@@ -4,7 +4,8 @@ use glam::{Mat4, Vec2, Vec3};
 use l3d_mesh::TriMesh;
 
 use crate::{
-    Edit, EmptyInstance, Gizmo, Gpu, Handle, MeshInstance, OrbitCamera, Overlay, RenderScene, Screen, StrokePoint, Style, Tool, ViewRenderer,
+    Edit, EmptyInstance, Frame, Gizmo, Gpu, Handle, Image, MeshInstance, OrbitCamera, Overlay, RenderScene, Screen, Shading, StrokePoint, Style,
+    Tool, ViewRenderer,
 };
 
 fn gpu() -> Option<Arc<Gpu>> {
@@ -17,6 +18,19 @@ fn gpu() -> Option<Arc<Gpu>> {
     }
 }
 
+/// Draws solid faces, as a view does unless told otherwise.
+fn draw(
+    renderer: &mut ViewRenderer,
+    width: u32,
+    height: u32,
+    scene: &RenderScene,
+    camera: &OrbitCamera,
+    style: &Style,
+    overlay: &Overlay<'_>,
+) -> Result<Image, String> {
+    renderer.render(&Frame { width, height, scene, camera, style, shading: Shading::Solid, overlay })
+}
+
 fn sphere_scene() -> RenderScene {
     let mesh = Arc::new(TriMesh::icosphere(1.0, 3).expect("sphere"));
     RenderScene {
@@ -26,7 +40,7 @@ fn sphere_scene() -> RenderScene {
     }
 }
 
-fn pixel(image: &crate::Image, x: u32, y: u32) -> [u8; 4] {
+fn pixel(image: &Image, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * image.width + x) * 4) as usize;
     [image.rgba[i], image.rgba[i + 1], image.rgba[i + 2], image.rgba[i + 3]]
 }
@@ -67,13 +81,13 @@ fn a_sphere_is_drawn_over_the_background() {
         camera.frame(c, r, 1.0);
     }
     let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
-    let image = renderer.render(64, 64, &scene, &camera, &style, &overlay).expect("render");
+    let image = draw(&mut renderer, 64, 64, &scene, &camera, &style, &overlay).expect("render");
     assert_eq!(image.rgba.len(), 64 * 64 * 4);
     let corner = pixel(&image, 0, 0);
     let centre = pixel(&image, 32, 32);
     assert!(distance(corner, centre) > 30, "centre {centre:?} should differ from corner {corner:?}");
 
-    let empty = renderer.render(64, 64, &RenderScene::default(), &camera, &style, &overlay).expect("render");
+    let empty = draw(&mut renderer, 64, 64, &RenderScene::default(), &camera, &style, &overlay).expect("render");
     assert!(distance(pixel(&empty, 32, 32), centre) > 30, "without the sphere the centre changes");
 }
 
@@ -86,9 +100,9 @@ fn a_pen_stroke_is_wider_where_pressed_harder() {
     let line = |y: f32, pressure: f32| (8..=56).map(|x| StrokePoint { x: x as f32, y, pressure, tilt: None }).collect::<Vec<_>>();
     let strokes = vec![line(16.0, 0.1), line(48.0, 1.0)];
     let overlay = Overlay { strokes: &strokes, scale: 1.0, gizmo: None };
-    let image = renderer.render(64, 64, &RenderScene::default(), &camera, &style, &overlay).expect("render");
+    let image = draw(&mut renderer, 64, 64, &RenderScene::default(), &camera, &style, &overlay).expect("render");
     let background =
-        renderer.render(64, 64, &RenderScene::default(), &camera, &style, &Overlay { strokes: &[], scale: 1.0, gizmo: None }).expect("render");
+        draw(&mut renderer, 64, 64, &RenderScene::default(), &camera, &style, &Overlay { strokes: &[], scale: 1.0, gizmo: None }).expect("render");
     let covered = |y0: u32, y1: u32| (y0..y1).filter(|&y| distance(pixel(&image, 32, y), pixel(&background, 32, y)) > 20).count();
     let light = covered(4, 30);
     let heavy = covered(34, 62);
@@ -101,7 +115,7 @@ fn a_view_too_big_for_the_gpu_is_refused() {
     let Some(gpu) = gpu() else { return };
     let mut renderer = ViewRenderer::new(gpu);
     let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
-    let result = renderer.render(0, 10, &RenderScene::default(), &OrbitCamera::default(), &Style::default(), &overlay);
+    let result = draw(&mut renderer, 0, 10, &RenderScene::default(), &OrbitCamera::default(), &Style::default(), &overlay);
     assert!(result.is_err());
 }
 
@@ -151,9 +165,9 @@ fn a_selected_mesh_is_drawn_in_another_colour() {
     let (camera, _, _) = looking_down_z();
     let mut scene = sphere_scene();
     let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
-    let plain = renderer.render(64, 64, &scene, &camera, &style, &overlay).expect("render");
+    let plain = draw(&mut renderer, 64, 64, &scene, &camera, &style, &overlay).expect("render");
     scene.meshes[0].selected = true;
-    let picked = renderer.render(64, 64, &scene, &camera, &style, &overlay).expect("render");
+    let picked = draw(&mut renderer, 64, 64, &scene, &camera, &style, &overlay).expect("render");
     assert!(distance(pixel(&plain, 32, 32), pixel(&picked, 32, 32)) > 30);
 }
 
@@ -230,4 +244,74 @@ fn an_edit_carries_children_with_the_selected_object_they_hang_from() {
     assert!(at(&turned, 0).distance(at(&scene, 0)) < 1e-5, "the selected object turns about its own origin");
     assert!(at(&turned, 1).distance(at(&scene, 1)) > 1.0, "its child swings round with it");
     assert_eq!(at(&turned, 2), at(&scene, 2), "what isn't selected stays put");
+}
+
+/// Pixels in a disc around the middle of a 200 × 100 view looking down −Z at the unit sphere, well inside its outline.
+fn sphere_disc(image: &Image) -> Vec<[u8; 4]> {
+    let mut samples = Vec::new();
+    for dy in (-12i32..=12).step_by(2) {
+        for dx in (-12i32..=12).step_by(2) {
+            if dx * dx + dy * dy <= 144 {
+                samples.push(pixel(image, (100 + dx) as u32, (50 + dy) as u32));
+            }
+        }
+    }
+    samples
+}
+
+fn shaded(renderer: &mut ViewRenderer, scene: &RenderScene, shading: Shading) -> Image {
+    let (camera, _, _) = looking_down_z();
+    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
+    renderer.render(&Frame { width: 200, height: 100, scene, camera: &camera, style: &Style::default(), shading, overlay: &overlay }).expect("render")
+}
+
+#[test]
+fn each_shading_draws_faces_and_edges_its_own_way() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = ViewRenderer::new(gpu);
+    // A coarse sphere, so there is room between its edges.
+    let mut scene = sphere_scene();
+    scene.meshes[0].mesh = Arc::new(TriMesh::icosphere(1.0, 1).expect("sphere"));
+    let empty = sphere_disc(&shaded(&mut renderer, &RenderScene::default(), Shading::Solid));
+    let disc = |renderer: &mut ViewRenderer, shading| sphere_disc(&shaded(renderer, &scene, shading));
+    let (solid, wireframe, edges, xray) = (
+        disc(&mut renderer, Shading::Solid),
+        disc(&mut renderer, Shading::Wireframe),
+        disc(&mut renderer, Shading::Edges),
+        disc(&mut renderer, Shading::XRay),
+    );
+    let covered = |samples: &[[u8; 4]]| samples.iter().zip(&empty).filter(|(a, b)| distance(**a, **b) > 30).count();
+    let change = |samples: &[[u8; 4]]| samples.iter().zip(&empty).map(|(a, b)| distance(*a, *b)).sum::<u32>();
+    let total = empty.len();
+
+    assert_eq!(covered(&solid), total, "solid faces cover the whole disc");
+    let wires = covered(&wireframe);
+    assert!(wires > 0 && wires < total, "a wireframe covers {wires} of {total}: its edges show, and the background between them");
+    assert!(covered(&edges) > wires, "faces fill the space between the edges");
+    let lum = |p: [u8; 4]| p.iter().take(3).map(|&c| u32::from(c)).sum::<u32>();
+    let dark = edges.iter().zip(&solid).filter(|(e, s)| lum(**e) + 30 < lum(**s)).count();
+    assert!(dark > 0 && dark < total, "{dark} of {total} pixels are darkened by edges over the faces");
+    assert!(covered(&xray) > wires, "see-through faces cover more than edges alone");
+    assert!(change(&xray) < change(&solid), "see-through faces let the background through");
+}
+
+#[test]
+fn see_through_shading_shows_what_is_behind_a_mesh() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = ViewRenderer::new(gpu);
+    let front = sphere_scene();
+    let mut both = front.clone();
+    let mut behind = both.meshes[0].clone();
+    behind.id = 2;
+    behind.model = Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0));
+    behind.selected = true;
+    both.meshes.push(behind);
+    let moved = |renderer: &mut ViewRenderer, shading| {
+        let alone = sphere_disc(&shaded(renderer, &front, shading));
+        let with = sphere_disc(&shaded(renderer, &both, shading));
+        alone.iter().zip(&with).map(|(a, b)| distance(*a, *b)).sum::<u32>()
+    };
+    let solid = moved(&mut renderer, Shading::Solid);
+    let xray = moved(&mut renderer, Shading::XRay);
+    assert!(xray > solid + 100, "the selected sphere behind shows through see-through faces ({xray}) and not solid ones ({solid})");
 }

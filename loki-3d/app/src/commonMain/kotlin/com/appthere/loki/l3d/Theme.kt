@@ -61,6 +61,8 @@ class ViewPalette(
     /** The ground's Z axis: blue. */
     val axisZ: Color,
     val mesh: Color,
+    /** Edges drawn over lit faces, with the "edges" shading: dark enough to read against the mesh, tinted or not. */
+    val wire: Color,
     val empty: Color,
     /** What is selected: the engine tints selected meshes with it and outlines their bounds, so it is never colour alone. */
     val selected: Color,
@@ -70,7 +72,7 @@ class ViewPalette(
 ) {
     /** As `viewport.style` takes it: each colour `[r, g, b]` from 0 to 1. */
     fun toStyle(): JsonObject = buildJsonObject {
-        for ((name, c) in listOf("background" to background, "grid" to grid, "axis_x" to axisX, "axis_y" to axisY, "axis_z" to axisZ, "mesh" to mesh, "empty" to empty, "selected" to selected, "stroke" to stroke, "tilt" to tilt)) {
+        for ((name, c) in listOf("background" to background, "grid" to grid, "axis_x" to axisX, "axis_y" to axisY, "axis_z" to axisZ, "mesh" to mesh, "wire" to wire, "empty" to empty, "selected" to selected, "stroke" to stroke, "tilt" to tilt)) {
             put(name, buildJsonArray { add(c.red); add(c.green); add(c.blue) })
         }
     }
@@ -83,6 +85,7 @@ val LightView = ViewPalette(
     axisY = Color(0xFF2F8A3C),
     axisZ = Color(0xFF2E6FB8),
     mesh = Color(0xFFB4BAC3),
+    wire = Color(0xFF3A3F47),
     empty = Color(0xFF1F6FC5),
     selected = Color(0xFFB85C00),
     stroke = Color(0xFF1F6FC5),
@@ -96,6 +99,7 @@ val DarkView = ViewPalette(
     axisY = Color(0xFF6CC070),
     axisZ = Color(0xFF5E97D8),
     mesh = Color(0xFFA8ADB5),
+    wire = Color(0xFF2A2D33),
     empty = Color(0xFF84B0DF),
     selected = Color(0xFFF0A040),
     stroke = Color(0xFF84B0DF),

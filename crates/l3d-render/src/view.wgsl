@@ -1,4 +1,4 @@
-// Loki 3D's viewport shaders: shaded meshes, lines (the ground grid, axes and empties) and the flat overlay drawn
+// Loki 3D's viewport shaders: shaded meshes (solid or see-through) and their edges, lines (the ground grid, axes and empties) and the flat overlay drawn
 // over the scene in pixels (the pen test's strokes). Colours arrive linear; the target is sRGB.
 
 struct Camera {
@@ -15,6 +15,8 @@ struct Object {
     // The inverse transpose of the model matrix, for normals under non-uniform scale.
     normal: mat4x4<f32>,
     color: vec4<f32>,
+    // The colour of the mesh's edges, when the shading draws them.
+    edge: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> object: Object;
@@ -36,15 +38,30 @@ fn mesh_vs(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> 
 }
 
 // A neutral studio light that reads form well while modelling: a light at the eye, a sky above and a faint rim.
-@fragment
-fn mesh_fs(in: MeshOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.normal);
+// Back faces (seen only through see-through shading) are lit as if they faced the eye.
+fn lit(in: MeshOut) -> vec3<f32> {
     let v = normalize(camera.eye.xyz - in.world);
+    var n = normalize(in.normal);
+    if dot(n, v) < 0.0 {
+        n = -n;
+    }
     let facing = max(dot(n, v), 0.0);
     let sky = 0.5 + 0.5 * n.y;
     let rim = pow(1.0 - facing, 3.0);
-    let lit = object.color.rgb * (0.18 + 0.62 * facing + 0.2 * sky) + vec3<f32>(rim * 0.08);
-    return vec4<f32>(lit, 1.0);
+    return object.color.rgb * (0.18 + 0.62 * facing + 0.2 * sky) + vec3<f32>(rim * 0.08);
+}
+
+@fragment
+fn mesh_fs(in: MeshOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(lit(in), 1.0);
+}
+
+// How much of a see-through face's colour covers what is behind it.
+const XRAY_COVER: f32 = 0.35;
+
+@fragment
+fn xray_fs(in: MeshOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(lit(in), XRAY_COVER);
 }
 
 struct LineOut {
@@ -63,6 +80,20 @@ fn line_vs(@location(0) position: vec3<f32>, @location(1) color: vec4<f32>) -> L
 @fragment
 fn line_fs(in: LineOut) -> @location(0) vec4<f32> {
     return in.color;
+}
+
+// Edges are pulled toward the eye by this share of their depth, so they win over the faces they lie on without
+// showing through faces in front of them.
+const EDGE_PULL: f32 = 3e-5;
+
+@vertex
+fn edge_vs(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> LineOut {
+    var out: LineOut;
+    var clip = camera.view_proj * (object.model * vec4<f32>(position, 1.0));
+    clip.z = clip.z - EDGE_PULL * clip.w;
+    out.position = clip;
+    out.color = object.edge;
+    return out;
 }
 
 // The overlay is given in pixels from the view's top left corner.
