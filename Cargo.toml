@@ -31,6 +31,8 @@ craft-mesh = { git = "https://github.com/storytold/craft-libs", rev = "457fd885e
 # USD, read and written in Rust. MIT, but for one file of schema data under the TOST licence; deny.toml allows it,
 # and a build that ships must carry that file's notice (third-party/NOTICE.txt in the crate).
 openusd = "0.9"
+# The zip package a project file is. The same version and feature openusd already builds, so it adds no crate.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # Vertex and uniform data handed to wgpu as bytes.
 bytemuck = { version = "1", features = ["derive"] }
 # Waits on wgpu's futures (adapter, device, buffer mapping), which finish at once on the native backends.

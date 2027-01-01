@@ -1,7 +1,7 @@
 //! Files: Loki 3D's own project format, glTF and USD read and write, and FBX, OBJ and Alembic import.
 //!
-//! So far glTF, through craft-libs' craft-mesh ([`gltf`]), and USD, through openusd ([`usd`]): phase 0 of the plan
-//! checks that a file goes in and comes back out. The project format and the import-only formats come in phase 1.
+//! So far Loki 3D's own project format ([`project`]), glTF through craft-libs' craft-mesh ([`gltf`]), and USD through
+//! openusd ([`usd`]). The import-only formats come later in phase 1.
 //!
 //! A file holds more than a Loki 3D scene does yet: materials, UVs, skins, morph targets and animations have no place
 //! in it until their phases. So a read answers two things: the objects the scene can hold ([`Imported::objects`]),
@@ -10,7 +10,10 @@
 //! was read. Written in the other format, the objects keep only what the scene holds.
 
 pub mod gltf;
+pub mod project;
 pub mod usd;
+
+use std::sync::Arc;
 
 use glam::Vec3;
 use l3d_core::Transform;
@@ -42,9 +45,38 @@ pub struct Imported {
     pub warnings: Vec<String>,
 }
 
-/// The file as it was read, kept so a write can give back what Loki 3D doesn't model yet.
+/// The file as it was read, kept so a write can give back what Loki 3D doesn't model yet. It keeps the file's bytes
+/// too, so that a project file can carry it and read it back the same way.
 #[derive(Clone, Debug, Default)]
-pub struct Carried(File);
+pub struct Carried {
+    file: File,
+    original: Option<Arc<[u8]>>,
+}
+
+impl Carried {
+    fn new(file: File, bytes: &[u8]) -> Self {
+        Self { file, original: Some(Arc::from(bytes)) }
+    }
+
+    /// The format and bytes of the file as it was read, or `None` when the document wasn't opened from one.
+    pub fn original(&self) -> Option<(&'static str, &[u8])> {
+        let kind = match self.file {
+            File::None => return None,
+            File::Gltf(_) => "gltf",
+            File::Usd(_) => "usd",
+        };
+        Some((kind, self.original.as_deref()?))
+    }
+
+    /// Whether the file has an object for this source, as a project file read back names it.
+    fn holds(&self, source: Source) -> bool {
+        match &self.file {
+            File::None => false,
+            File::Gltf(scene) => source.0 < scene.nodes.len(),
+            File::Usd(file) => source.0 < file.prims.len(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 enum File {

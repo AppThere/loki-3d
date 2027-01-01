@@ -428,3 +428,30 @@ fn a_file_that_is_not_usd_leaves_the_document_as_it_was() {
     assert!(s.open_usd(b"not a scene").is_err());
     assert_eq!(s.scene.objects().len(), 1);
 }
+
+#[test]
+fn a_saved_project_reopens_as_it_was_and_keeps_handing_out_new_ids() {
+    let mut s = Session::new();
+    let pivot = s.add_empty(Some("Pivot"));
+    let cube = s.add_mesh("Cube".into(), l3d_modifiers::smooth_cube(2.0, 1).unwrap());
+    let gone = s.add_empty(Some("Gone"));
+    s.scene.set_parent(cube, Some(pivot)).unwrap();
+    s.execute("object.move", &json!({"ids": [pivot.get()], "by": [1.0, 2.0, 3.0]})).unwrap();
+    s.execute("object.delete", &json!({"id": gone.get()})).unwrap();
+    let world = s.scene.world_matrix(cube).unwrap();
+
+    let bytes = s.save_project().unwrap();
+    let mut opened = Session::new();
+    opened.execute("object.addEmpty", &json!({})).unwrap();
+    assert!(opened.open_project(&bytes).unwrap().is_empty());
+    assert_eq!(opened.scene.objects().len(), 2, "the project replaces the document");
+    assert_eq!(opened.scene.get(cube).and_then(|o| o.parent), Some(pivot), "ids and parents are kept");
+    assert!(opened.scene.world_matrix(cube).unwrap().abs_diff_eq(world, 1e-5));
+    assert_eq!(opened.meshes[&cube], s.meshes[&cube]);
+    assert!(opened.undo().is_err(), "a reopened project starts with no undo steps");
+    let added = opened.add_empty(None);
+    assert!(added.get() > gone.get(), "the id of a deleted object isn't handed out again");
+
+    assert!(opened.open_project(b"not a project").is_err());
+    assert_eq!(opened.scene.objects().len(), 3, "a file that isn't a project leaves the document as it was");
+}

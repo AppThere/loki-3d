@@ -45,6 +45,11 @@ impl IdGen {
         Id(self.next)
     }
 
+    /// The highest id handed out so far, or 0 for none.
+    pub fn last(&self) -> u64 {
+        self.next
+    }
+
     /// Makes sure no id up to `id` is handed out again, after a document with ids of its own is read in.
     pub fn reserve(&mut self, id: Id) {
         self.next = self.next.max(id.0);

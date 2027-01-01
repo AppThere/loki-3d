@@ -487,6 +487,8 @@ dependencies = [
  "l3d-core",
  "l3d-mesh",
  "openusd",
+ "serde_json",
+ "zip",
 ]
 
 [[package]]
