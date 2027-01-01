@@ -29,7 +29,9 @@ draws straight onto a window surface of its own.
   view), the active object shows handles: arrows along the world's axes, rings around them, or lines with square ends
   along its own axes and a square in the middle for scaling evenly. Dragging a handle, by mouse, finger or pen, moves,
   turns or scales the selection as you go, and letting go makes it one `object.move`, `object.rotate` or
-  `object.scale` undo step. A drag that misses the handles still moves the camera.
+  `object.scale` undo step. A drag that misses the handles still moves the camera. Each view has its own shading
+  (`view.shading`, and the buttons over the view): solid faces, a wireframe of the triangles' edges, solid faces with
+  their edges, or see-through faces with their edges, which show what is behind or inside a mesh.
 - The window (`loki-3d/`) shows the view with the mode rail, an outliner and a status bar that gives the frame time,
   the triangles drawn and the pen's last reading. Arrow keys orbit, plus and minus zoom, and Home frames everything.
   On Android the view is a `SurfaceView` the engine draws on, and its touch, pen, hover and wheel events go to the

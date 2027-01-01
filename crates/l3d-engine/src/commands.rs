@@ -2,7 +2,7 @@
 
 use l3d_core::{EulerRot, Id, Mat4, Quat, Transform, Vec3};
 use l3d_mesh::TriMesh;
-use l3d_render::Tool;
+use l3d_render::{Shading, Tool};
 use serde_json::{Value, json};
 
 use crate::{Mode, Session};
@@ -553,6 +553,22 @@ pub static COMMANDS: &[CommandSpec] = &[
             let tool = Tool::parse(name).ok_or_else(|| format!("there is no tool {name}; the tools are select, move, rotate and scale"))?;
             s.active_view()?.with(|v| v.set_tool(tool));
             Ok(json!({"tool": tool.name()}))
+        },
+    },
+    CommandSpec {
+        id: "view.shading",
+        label: "Shading",
+        menu: "View/Shading",
+        shortcut: "",
+        params: "shading: \"solid\", \"wireframe\", \"edges\" (solid faces with their edges) or \"xray\" (see-through faces with their edges)",
+        enabled: has_view,
+        undo: None,
+        run: |s, p| {
+            let name = p.get("shading").and_then(Value::as_str).ok_or("needs a \"shading\": solid, wireframe, edges or xray")?;
+            let shading =
+                Shading::parse(name).ok_or_else(|| format!("there is no shading {name}; the shadings are solid, wireframe, edges and xray"))?;
+            s.active_view()?.with(|v| v.set_shading(shading));
+            Ok(json!({"shading": shading.name()}))
         },
     },
     CommandSpec {

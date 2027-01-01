@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,6 +18,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +44,7 @@ import com.appthere.loki.kit.tr
 import com.appthere.loki.kit.trf
 import com.composables.icons.lucide.Box
 import com.composables.icons.lucide.Brush
+import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Grid3x3
 import com.composables.icons.lucide.Hand
@@ -72,6 +75,14 @@ private val TOOLS = listOf(
     Triple("move", "Move", Lucide.Move),
     Triple("rotate", "Turn", Lucide.Rotate3d),
     Triple("scale", "Scale", Lucide.Scaling),
+)
+
+/** How the view draws meshes, each a `view.shading` value, with its label. */
+private val SHADINGS = listOf(
+    "solid" to "Solid",
+    "wireframe" to "Wireframe",
+    "edges" to "Edges",
+    "xray" to "See-through",
 )
 
 /** The five modes, each a `mode.*` command in the engine. Only Object mode is built; the engine says why the rest are off. */
@@ -193,6 +204,21 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                         enabled = client != null && "view.tool" !in state.disabled,
                     ) {
                         Icon(icon, contentDescription = tr(label), modifier = Modifier.size(18.dp))
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                // The shading on is marked with a tick as well as by colour, and reads as selected to screen readers.
+                for ((name, label) in SHADINGS) {
+                    val on = stats.shading == name
+                    TextButton(
+                        onClick = { run("view.shading", mapOf("shading" to name)) },
+                        enabled = client != null && "view.shading" !in state.disabled,
+                        modifier = Modifier.semantics { selected = on },
+                    ) {
+                        if (on) {
+                            Icon(Lucide.Check, contentDescription = null, modifier = Modifier.size(14.dp).padding(end = 2.dp))
+                        }
+                        Text(tr(label))
                     }
                 }
             }

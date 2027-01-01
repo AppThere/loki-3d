@@ -20,7 +20,8 @@
 //! * `viewport.resize`: `{"viewport", "width", "height", "scale"}`. `viewport.detach`: `{"viewport"}`.
 //! * `viewport.style`: `{"viewport", "style"}`, the theme's colours as `[r, g, b]` from 0 to 1 under the names of
 //!   [`l3d_render::Style`]'s fields.
-//! * `viewport.stats`: frames drawn, the last frame's time, triangles, the GPU, the last error and the last pen reading.
+//! * `viewport.stats`: frames drawn, the last frame's time, triangles, the GPU, the last error, the last pen reading, the
+//!   tool and the shading.
 //! * `viewport.camera`: the camera's target, distance, yaw and pitch (degrees) and eye.
 //!
 //! [`Session::open_project`] and [`Session::save_project`] read and write Loki 3D's own `.loki3d` project file, which
@@ -543,6 +544,7 @@ fn style_param(value: Option<&Value>, base: Style) -> Result<Style, String> {
             "axis_y" => &mut style.axis_y,
             "axis_z" => &mut style.axis_z,
             "mesh" => &mut style.mesh,
+            "wire" => &mut style.wire,
             "empty" => &mut style.empty,
             "selected" => &mut style.selected,
             "stroke" => &mut style.stroke,

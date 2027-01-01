@@ -18,6 +18,7 @@
 //!   mouse, finger or pen, changes the selection instead of the camera: the view shows the change as it goes, and on
 //!   release keeps it for the session, which makes it with the `object.move`, `object.rotate` or `object.scale`
 //!   command, one undo step for the whole drag. A drag that misses the handles moves the camera as before.
+//! * Each view has its own shading (`view.shading`): solid faces, a wireframe, faces with their edges, or see-through.
 //!
 //! A view draws only when something changed: [`frame`] answers `None` otherwise.
 //!
@@ -31,7 +32,8 @@ use std::time::Instant;
 
 use l3d_core::Vec2;
 use l3d_render::{
-    Edit, Frame, Gizmo, Gpu, Handle, Image, OrbitCamera, Overlay, RenderScene, Screen, StrokePoint, Style, Tool, ViewRenderer, ViewSurface, wgpu,
+    Edit, Frame, Gizmo, Gpu, Handle, Image, OrbitCamera, Overlay, RenderScene, Screen, Shading, StrokePoint, Style, Tool, ViewRenderer, ViewSurface,
+    wgpu,
 };
 use serde_json::{Value, json};
 
@@ -231,6 +233,8 @@ pub struct ViewState {
     pointers: HashMap<u32, Pointer>,
     /// What a drag in the view does when it doesn't start on a handle.
     pub(crate) tool: Tool,
+    /// How the view draws meshes.
+    pub(crate) shading: Shading,
     /// A handle drag under way.
     handle: Option<HandleDrag>,
     /// A finished handle drag the session hasn't made yet, still shown so the selection doesn't jump back meanwhile.
@@ -262,6 +266,7 @@ impl ViewState {
             drawing: None,
             pointers: HashMap::new(),
             tool: Tool::Select,
+            shading: Shading::Solid,
             handle: None,
             held: None,
             actions: Vec::new(),
@@ -291,6 +296,11 @@ impl ViewState {
     pub(crate) fn set_scene(&mut self, scene: Arc<RenderScene>) {
         self.scene = scene;
         self.held = None;
+        self.dirty = true;
+    }
+
+    pub(crate) fn set_shading(&mut self, shading: Shading) {
+        self.shading = shading;
         self.dirty = true;
     }
 
@@ -442,7 +452,8 @@ impl ViewState {
             None => self.renderer.insert(ViewRenderer::new(Gpu::shared().map_err(|e| format!("the 3D view can't draw: {e}"))?)),
         };
         let overlay = Overlay { strokes: &self.strokes, scale: self.scale, gizmo };
-        renderer.render(self.width, self.height, &scene, &self.camera, &self.style, &overlay)
+        let (width, height, shading) = (self.width, self.height, self.shading);
+        renderer.render(&Frame { width, height, scene: &scene, camera: &self.camera, style: &self.style, shading, overlay: &overlay })
     }
 
     fn present(&mut self) -> Result<Option<bool>, String> {
@@ -461,7 +472,8 @@ impl ViewState {
             None => self.renderer.insert(ViewRenderer::new(Gpu::shared().map_err(|e| format!("the 3D view can't draw: {e}"))?)),
         };
         let overlay = Overlay { strokes: &self.strokes, scale: self.scale, gizmo };
-        let frame = Frame { width: self.width, height: self.height, scene: &scene, camera: &self.camera, style: &self.style, overlay: &overlay };
+        let (width, height, shading) = (self.width, self.height, self.shading);
+        let frame = Frame { width, height, scene: &scene, camera: &self.camera, style: &self.style, shading, overlay: &overlay };
         match renderer.present(surface, &frame) {
             Ok(drew) => {
                 if drew {
@@ -493,6 +505,7 @@ impl ViewState {
             "surface": self.surface.is_some(),
             "pen_test": self.pen_test,
             "tool": self.tool.name(),
+            "shading": self.shading.name(),
             "strokes": self.strokes.len(),
             "pen": {
                 "seen": self.pen.seen,
