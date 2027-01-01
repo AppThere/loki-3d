@@ -40,6 +40,7 @@ import com.appthere.loki.kit.ToolRail
 import com.appthere.loki.kit.craftTypography
 import com.appthere.loki.kit.tr
 import com.appthere.loki.kit.trf
+import com.composables.icons.lucide.Box
 import com.composables.icons.lucide.Brush
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Grid3x3
@@ -120,6 +121,10 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                 }
                 IconButton(onClick = { run("object.addSphere", done = tr("Added a sphere.")) }, enabled = client != null) {
                     Icon(Lucide.Globe, contentDescription = tr("Add sphere"), modifier = Modifier.size(18.dp))
+                }
+                // A cube smoothed twice by OpenSubdiv: the subdivision surface, running on this device.
+                IconButton(onClick = { run("object.addSmoothCube", done = tr("Added a smooth cube.")) }, enabled = client != null) {
+                    Icon(Lucide.Box, contentDescription = tr("Add smooth cube"), modifier = Modifier.size(18.dp))
                 }
                 // The plan's test mesh: 1.3 million triangles, to check that the view still orbits smoothly.
                 IconButton(

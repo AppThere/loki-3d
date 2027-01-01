@@ -25,7 +25,7 @@ triple_for() { case "$1" in
 esac; }
 
 if [ "$(uname -m)" = "aarch64" ] && [ "$(uname -s)" = "Linux" ]; then
-    command -v clang >/dev/null && command -v ld.lld >/dev/null || { echo "Install clang and lld (the NDK's own compiler is x86_64-only)" >&2; exit 1; }
+    command -v clang >/dev/null && command -v clang++ >/dev/null && command -v ld.lld >/dev/null || { echo "Install clang and lld (the NDK's own compiler is x86_64-only)" >&2; exit 1; }
     PRE="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
     RES=$(ls -d "$PRE"/lib/clang/* | head -1)
     AR=$(command -v llvm-ar || command -v llvm-ar-19 || command -v ar)
@@ -39,8 +39,13 @@ if [ "$(uname -m)" = "aarch64" ] && [ "$(uname -s)" = "Linux" ]; then
         # headers reject an unversioned triple.
         printf '#!/bin/sh\nexec clang --sysroot=%s/sysroot -resource-dir=%s -fuse-ld=lld "$@" --target=%s%s\n' "$PRE" "$RES" "$t" "$API" > "$wrapper"
         chmod +x "$wrapper"
+        # The same for C++ (OpenSubdiv), against the NDK's libc++, which the engine links statically.
+        wrapperxx="$PWD/target/android-clang++-$t.sh"
+        printf '#!/bin/sh\nexec clang++ --sysroot=%s/sysroot -resource-dir=%s -stdlib=libc++ -fuse-ld=lld "$@" --target=%s%s\n' "$PRE" "$RES" "$t" "$API" > "$wrapperxx"
+        chmod +x "$wrapperxx"
         up=$(echo "$t" | tr 'a-z-' 'A-Z_')
-        env "CARGO_TARGET_${up}_LINKER=$wrapper" "CC_$(echo "$t" | tr - _)=$wrapper" "AR_$(echo "$t" | tr - _)=$AR" \
+        low=$(echo "$t" | tr - _)
+        env "CARGO_TARGET_${up}_LINKER=$wrapper" "CC_$low=$wrapper" "CXX_$low=$wrapperxx" "AR_$low=$AR" \
             cargo build --release -p l3d-ffi --target "$t"
         mkdir -p "$OUT/$abi"
         cp "target/$t/release/libl3d_ffi.so" "$OUT/$abi/"

@@ -15,7 +15,9 @@ a window surface of its own.
 - `l3d-mesh` holds triangle meshes. So far it makes icospheres, up to 1.3 million triangles for the plan's speed test.
 - `l3d-render` draws a view with wgpu: meshes, the ground grid and its axes, empties, and the pen test's strokes. It
   draws off screen and reads the pixels back, the plan's desktop path, or onto a window surface, Android's path.
-- `l3d-engine` holds the session and its commands: add an empty or a sphere, delete, the five modes, and the view's
+- `l3d-modifiers` smooths a polygon cage with Catmull-Clark subdivision through Pixar's OpenSubdiv. The rest of the
+  modifier stack comes in phase 2.
+- `l3d-engine` holds the session and its commands: add an empty, a sphere or a smooth cube, delete, the five modes, and the view's
   commands (frame all, orbit, zoom, pan, pen test). Only Object mode is built; the others are refused with the reason,
   so no tool pretends to work. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
@@ -24,9 +26,12 @@ a window surface of its own.
   On Android the view is a `SurfaceView` the engine draws on, and its touch, pen, hover and wheel events go to the
   engine straight from Android's MotionEvents, with every batched sample and the pen's tilt and hover distance. That
   path hasn't been tried on a device yet.
+- `native/opensubdiv` builds OpenSubdiv's CPU refiner from its source, with the `cc` crate and no CMake, and binds it
+  through a thin C layer. It is a package of its own, outside the workspace, because calling C needs `unsafe`. It is
+  built and tested on Linux; macOS, Windows and Android are set up but haven't been built yet.
 - The other crates are empty stubs that name the phase of the plan that fills them.
 
-Still to come in phase 0: the OpenSubdiv build, and the glTF and USD round trips.
+Still to come in phase 0: the glTF and USD round trips.
 
 ## Layout
 
@@ -40,6 +45,7 @@ Still to come in phase 0: the OpenSubdiv build, and the glTF and USD round trips
 | `crates/l3d-rig`, `l3d-anim` | Rigging and animation (phases 5 and 6) |
 | `crates/l3d-eval`, `l3d-io`, `l3d-render` | Scene evaluation, import and export, the wgpu renderer |
 | `crates/l3d-automation` | The MCP server for agents |
+| `native/opensubdiv` | OpenSubdiv's source (unmodified, in `vendor/`) and its binding |
 | `loki-3d/` | The Compose front end and its FFI crate (a Cargo workspace of its own, since the engine forbids `unsafe`) |
 
 The renderer is pinned to wgpu 30, the version TextureCraft uses. AppThere's forks of
@@ -54,6 +60,9 @@ The engine:
 scripts/check.sh   # fmt, clippy, tests, and cargo deny for licences and sources
 ```
 
+OpenSubdiv is C++, so the engine needs a C++14 compiler: the system's on the desktops (g++ or clang on Linux, Xcode's
+command-line tools on macOS, Visual Studio's on Windows) and the NDK's for Android.
+
 The window needs Loki Text checked out beside this repository (`../loki-text`), because Loki Kit and the suite's
 versions come from there, and JDK 17 or later:
 
@@ -66,8 +75,9 @@ loki-3d/scripts/check.sh               # the front end's checks, as CI runs them
 ## Clean room
 
 Loki 3D is written from public papers, specifications and behaviour, never from another 3D app's source. Blender's
-source is GPL, so nobody working on Loki 3D reads it. For subdivision the plan uses OpenSubdiv, under its own
-Apache-based licence.
+source is GPL, so nobody working on Loki 3D reads it. Subdivision uses OpenSubdiv, under Pixar's Apache-based
+licence: its text and notice are in `native/opensubdiv/vendor/`, and must ship with
+the app (it has no credits screen yet).
 
 ## Licence
 

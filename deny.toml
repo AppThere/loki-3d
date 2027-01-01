@@ -12,6 +12,10 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
+    # Pixar's Modified Apache 2.0 Licence (the Tomorrow Open Source Technology licence), which OpenSubdiv is under:
+    # Apache 2.0 with its own trademark section. Kevin accepted it for subdivision surfaces on 2026-12-27 (the build
+    # plan's licence table). Its text and notice are in native/opensubdiv/vendor/ and must ship with the app.
+    "LicenseRef-TOST-1.0",
 ]
 confidence-threshold = 0.9
 # BSD-3-Clause is allowed ahead of need, so listing it is no warning.

@@ -149,6 +149,29 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "object.addSmoothCube",
+        label: "Add smooth cube",
+        menu: "Add/Smooth cube",
+        shortcut: "",
+        params: "level: integer 0..6 (optional, 2); size: number (optional, 2); name: string (optional)",
+        enabled: always,
+        run: |s, p| {
+            let level = match p.get("level") {
+                None => 2,
+                Some(v) => v.as_u64().and_then(|l| u32::try_from(l).ok()).ok_or("level must be a whole number from 0 to 6")?,
+            };
+            let size = match p.get("size") {
+                None => 2.0,
+                Some(v) => v.as_f64().filter(|r| r.is_finite() && *r > 0.0).ok_or("size must be a positive number")? as f32,
+            };
+            let mesh = l3d_modifiers::smooth_cube(size, level)?;
+            let triangles = mesh.triangle_count();
+            let name = p.get("name").and_then(Value::as_str).map_or_else(|| format!("Cube {}", s.scene.objects().len() + 1), str::to_owned);
+            let id = s.add_mesh(name, mesh);
+            Ok(json!({"id": id.get(), "triangles": triangles}))
+        },
+    },
+    CommandSpec {
         id: "view.frameAll",
         label: "Frame all",
         menu: "View/Frame all",
