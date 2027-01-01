@@ -9,9 +9,15 @@ plugins {
 }
 
 kotlin {
+    // Declared before the targets and the javaMain edges below, as the kit does.
+    applyDefaultHierarchyTemplate()
     jvm()
     androidTarget()
     sourceSets {
+        // The desktop and Android share the JNA binding of the 3D view's functions (JnaViewFrames.kt).
+        val javaMain by creating { dependsOn(commonMain.get()) }
+        jvmMain { dependsOn(javaMain) }
+        androidMain { dependsOn(javaMain) }
         commonMain.dependencies {
             implementation("com.appthere.loki:kit")
             implementation(compose.runtime)
@@ -32,7 +38,7 @@ kotlin {
         androidMain {
             dependencies {
                 implementation(libs.androidx.activity.compose)
-                implementation("${libs.jna.android.get()}@aar")
+                implementation("${libs.jna.get()}@aar")
             }
         }
         jvmTest.dependencies {

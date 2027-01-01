@@ -364,6 +364,8 @@ name = "l3d-engine"
 version = "0.1.0"
 dependencies = [
  "l3d-core",
+ "l3d-mesh",
+ "l3d-render",
  "serde_json",
 ]
 
@@ -378,6 +380,9 @@ version = "0.1.0"
 [[package]]
 name = "l3d-mesh"
 version = "0.1.0"
+dependencies = [
+ "glam",
+]
 
 [[package]]
 name = "l3d-modifiers"
@@ -395,6 +400,10 @@ version = "0.1.0"
 name = "l3d-render"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
+ "glam",
+ "l3d-mesh",
+ "pollster",
  "wgpu",
 ]
 
@@ -647,6 +656,12 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "pollster"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
 
 [[package]]
 name = "portable-atomic"

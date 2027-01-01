@@ -1,8 +1,9 @@
-/* C ABI of l3d-ffi (ffi/src/lib.rs): the same six functions as every Loki front end's. Documents the symbols JNA
- * binds on the desktop and Android, and is what Kotlin/Native cinterop will use on iOS. Keep in step with lib.rs.
+/* C ABI of l3d-ffi (ffi/src/lib.rs): the same six functions as every Loki front end's, and the 3D view's two.
+ * Documents the symbols JNA binds on the desktop and Android, and is what Kotlin/Native cinterop will use on iOS.
+ * Keep in step with lib.rs.
  *
- * The viewport and pen-input functions of the plan (l3d_viewport_attach, l3d_input, ...) are added beside these in
- * phase 0; until then loki_render_page draws nothing and answers NULL. */
+ * loki_render_page draws nothing and answers NULL: the 3D view is opened with the "viewport.attach" method and drawn
+ * with l3d_viewport_frame. */
 #ifndef LOKI_H
 #define LOKI_H
 #include <stddef.h>
@@ -20,4 +21,13 @@ void loki_string_free(char *p);
 /* Straight-alpha RGBA8, width*height*4 bytes; free with loki_buffer_free. NULL on failure, and always NULL for now. */
 uint8_t *loki_render_page(LokiSession *s, uint32_t page, float scale, uint32_t *width, uint32_t *height, uint32_t *pages);
 void loki_buffer_free(uint8_t *p, size_t len);
+
+/* The next frame of 3D view `view` (an id from "viewport.attach"), straight-alpha RGBA8, width*height*4 bytes; free
+ * with loki_buffer_free. NULL with width = height = 0 when nothing changed or drawing failed ("viewport.stats" says
+ * why). */
+uint8_t *l3d_viewport_frame(uint64_t view, uint32_t *width, uint32_t *height);
+
+/* Queues `count` packed pointer samples of 56 bytes each (layout in l3d-engine's input.rs). 0 when taken, -1 when the
+ * view is gone or a sample is malformed. */
+int32_t l3d_input(uint64_t view, const uint8_t *samples, uint32_t count);
 #endif

@@ -32,3 +32,148 @@ fn bad_calls_are_errors() {
     assert!(s.call("engine.execute", &json!({"command": "no.such.command"})).is_err());
     assert!(s.call("engine.execute", &json!({"command": "object.addEmpty", "params": [1, 2]})).is_err());
 }
+
+mod views {
+    use serde_json::{Value, json};
+
+    use crate::input::{self, Device, InputSample, Phase};
+    use crate::{Session, viewport};
+
+    fn attach(s: &mut Session) -> u64 {
+        s.call("viewport.attach", &json!({"width": 200, "height": 100, "scale": 2.0})).unwrap()["viewport"].as_u64().unwrap()
+    }
+
+    fn camera(s: &mut Session, view: u64) -> Value {
+        s.call("viewport.camera", &json!({"viewport": view})).unwrap()
+    }
+
+    fn send(view: u64, samples: &[InputSample]) {
+        let bytes: Vec<u8> = samples.iter().flat_map(InputSample::to_bytes).collect();
+        viewport::input(view, &bytes).unwrap();
+    }
+
+    fn at(device: Device, phase: Phase, x: f32, y: f32, buttons: u32, time_ms: u64) -> InputSample {
+        let mut s = InputSample::new(if device == Device::Touch { 7 } else { 1 }, device, phase, x, y);
+        s.buttons = buttons;
+        s.pressure = 0.6;
+        s.time_ns = time_ms * 1_000_000;
+        s
+    }
+
+    #[test]
+    fn packed_samples_round_trip_and_bad_ones_are_refused() {
+        let mut sample = InputSample::new(3, Device::Pen, Phase::Move, 10.5, 20.25);
+        (sample.pressure, sample.tilt_x, sample.tilt_y, sample.time_ns, sample.flags) = (0.4, 30.0, -12.0, 123_456_789, input::COALESCED);
+        let parsed = InputSample::parse_all(&sample.to_bytes()).unwrap();
+        assert_eq!(parsed, vec![sample]);
+
+        assert!(InputSample::parse_all(&[0u8; 10]).is_err(), "a part sample is refused");
+        let mut bad = sample.to_bytes();
+        bad[4] = 9;
+        assert!(InputSample::parse_all(&bad).is_err(), "an unknown device is refused");
+        let mut nan = sample.to_bytes();
+        nan[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(InputSample::parse_all(&nan).is_err(), "a reading that isn't a number is refused");
+    }
+
+    #[test]
+    fn a_mouse_drag_orbits_and_the_wheel_dollies() {
+        let mut s = Session::new();
+        let view = attach(&mut s);
+        let before = camera(&mut s, view);
+        send(view, &[at(Device::Mouse, Phase::Down, 50.0, 50.0, input::PRIMARY, 0), at(Device::Mouse, Phase::Move, 150.0, 50.0, input::PRIMARY, 16)]);
+        let turned = camera(&mut s, view);
+        assert_ne!(turned["yaw"], before["yaw"]);
+        assert_eq!(turned["distance"], before["distance"]);
+
+        let mut wheel = at(Device::Mouse, Phase::Scroll, 50.0, 50.0, 0, 32);
+        wheel.scroll_y = -3.0;
+        send(view, &[wheel]);
+        assert!(camera(&mut s, view)["distance"].as_f64() < turned["distance"].as_f64(), "scrolling up moves closer");
+    }
+
+    #[test]
+    fn a_touch_near_a_pen_is_taken_for_a_palm() {
+        let mut s = Session::new();
+        let view = attach(&mut s);
+        send(view, &[at(Device::Pen, Phase::Hover, 10.0, 10.0, 0, 0)]);
+        let before = camera(&mut s, view);
+        send(view, &[at(Device::Touch, Phase::Down, 50.0, 50.0, 0, 100), at(Device::Touch, Phase::Move, 150.0, 50.0, 0, 116)]);
+        assert_eq!(camera(&mut s, view)["yaw"], before["yaw"], "the palm moved nothing");
+
+        send(view, &[at(Device::Touch, Phase::Down, 50.0, 50.0, 0, 2000), at(Device::Touch, Phase::Move, 150.0, 50.0, 0, 2016)]);
+        assert_ne!(camera(&mut s, view)["yaw"], before["yaw"], "a finger long after the pen orbits");
+    }
+
+    #[test]
+    fn the_pen_test_keeps_strokes_and_reads_pressure_and_tilt() {
+        let mut s = Session::new();
+        let view = attach(&mut s);
+        s.call("engine.execute", &json!({"command": "view.penTest", "params": {"on": true}})).unwrap();
+        let mut samples = vec![at(Device::Pen, Phase::Down, 10.0, 10.0, input::PRIMARY, 0)];
+        for i in 1..10u64 {
+            let mut m = at(Device::Pen, Phase::Move, 10.0 + i as f32 * 5.0, 10.0, input::PRIMARY, i * 4);
+            (m.pressure, m.tilt_x) = (0.9, 35.0);
+            samples.push(m);
+        }
+        let mut up = at(Device::Pen, Phase::Up, 60.0, 10.0, 0, 44);
+        up.tilt_x = 35.0;
+        samples.push(up);
+        let before = camera(&mut s, view);
+        send(view, &samples);
+        let stats = s.call("viewport.stats", &json!({"viewport": view})).unwrap();
+        assert_eq!(stats["strokes"], 1);
+        assert!(stats["pen"]["tilt_x"].as_f64() > Some(0.0));
+        assert!(stats["pen"]["rate_hz"].as_f64() > Some(100.0), "4 ms apart reads as a fast pen: {}", stats["pen"]);
+        assert_eq!(camera(&mut s, view), before, "drawing doesn't move the camera");
+
+        s.call("engine.execute", &json!({"command": "view.clearPenTest"})).unwrap();
+        assert_eq!(s.call("viewport.stats", &json!({"viewport": view})).unwrap()["strokes"], 0);
+    }
+
+    #[test]
+    fn view_commands_need_a_view_and_framing_fits_the_scene() {
+        let mut s = Session::new();
+        assert!(s.call("engine.execute", &json!({"command": "view.frameAll"})).is_err());
+        let added = s.call("engine.execute", &json!({"command": "object.addSphere", "params": {"radius": 20.0, "detail": 2}})).unwrap();
+        assert!(added["triangles"].as_u64() > Some(100));
+        let view = attach(&mut s);
+        let before = camera(&mut s, view);
+        s.call("engine.execute", &json!({"command": "view.frameAll"})).unwrap();
+        assert!(camera(&mut s, view)["distance"].as_f64() > before["distance"].as_f64(), "a big sphere pushes the camera back");
+
+        assert!(s.call("engine.execute", &json!({"command": "object.addSphere", "params": {"detail": 9}})).is_err());
+        assert_eq!(s.call("scene.objects", &json!({})).unwrap()[0]["kind"], "mesh");
+    }
+
+    #[test]
+    fn a_detached_view_takes_no_more_input() {
+        let mut s = Session::new();
+        let view = attach(&mut s);
+        s.call("viewport.detach", &json!({"viewport": view})).unwrap();
+        assert!(viewport::input(view, &[]).is_err());
+        let other = attach(&mut s);
+        drop(s);
+        assert!(viewport::frame(other).is_err(), "closing the session closes its views");
+    }
+
+    #[test]
+    fn a_view_draws_only_when_something_changed() {
+        if let Err(e) = l3d_render::Gpu::shared() {
+            eprintln!("skipped: no GPU here ({e})");
+            return;
+        }
+        let mut s = Session::new();
+        s.call("engine.execute", &json!({"command": "object.addSphere"})).unwrap();
+        let view = attach(&mut s);
+        let first = viewport::frame(view).unwrap().expect("the first frame draws");
+        assert_eq!((first.width, first.height), (200, 100));
+        assert!(viewport::frame(view).unwrap().is_none(), "nothing changed, so nothing is drawn");
+        s.call("engine.execute", &json!({"command": "view.orbit", "params": {"yaw": 30.0}})).unwrap();
+        let turned = viewport::frame(view).unwrap().expect("an orbit draws a new frame");
+        assert_ne!(turned.rgba, first.rgba);
+        let stats = s.call("viewport.stats", &json!({"viewport": view})).unwrap();
+        assert_eq!(stats["frames"], 2);
+        assert!(stats["gpu"].is_string());
+    }
+}

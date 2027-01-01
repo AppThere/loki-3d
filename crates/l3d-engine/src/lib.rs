@@ -8,16 +8,33 @@
 //! * `engine.commands`: every command, with `id`, `label`, `menu`, `params`, `shortcut`, `enabled` and
 //!   `disabled_reason`.
 //! * `engine.execute`: `{"command": id, "params": {…}}` runs a command.
-//! * `scene.objects`: the scene's objects, in order: `{"id", "name", "kind", "parent"}`.
+//! * `scene.objects`: the scene's objects, in order: `{"id", "name", "kind", "parent", "triangles"}`.
+//! * `viewport.attach`: `{"width", "height", "scale", "style"?}` in pixels opens a 3D view and answers
+//!   `{"viewport": id}`. The front end then draws it with [`viewport::frame`] and feeds it input with
+//!   [`viewport::input`] (the C ABI's `l3d_viewport_frame` and `l3d_input`).
+//! * `viewport.resize`: `{"viewport", "width", "height", "scale"}`. `viewport.detach`: `{"viewport"}`.
+//! * `viewport.style`: `{"viewport", "style"}`, the theme's colours as `[r, g, b]` from 0 to 1 under the names of
+//!   [`l3d_render::Style`]'s fields.
+//! * `viewport.stats`: frames drawn, the last frame's time, triangles, the GPU, the last error and the last pen reading.
+//! * `viewport.camera`: the camera's target, distance, yaw and pitch (degrees) and eye.
 //!
-//! Only the start of the scene and the modes exist so far. Undo, selection and the tools come in phase 1 of the plan.
+//! Only the start of the scene, the modes and the 3D view exist so far. Undo, selection and the tools come in phase 1
+//! of the plan.
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use l3d_core::{Id, ObjectKind, Scene, Transform};
+use l3d_mesh::TriMesh;
+use l3d_render::{MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
 
 mod commands;
+pub mod input;
+pub mod viewport;
 
 pub use commands::{COMMANDS, CommandSpec};
+pub use viewport::ViewportShared;
 
 /// The app's name, as the front ends show it.
 pub const APP_NAME: &str = "Loki 3D";
@@ -50,6 +67,18 @@ impl Mode {
 pub struct Session {
     scene: Scene,
     mode: Mode,
+    /// The geometry of each mesh object.
+    meshes: HashMap<Id, Arc<TriMesh>>,
+    /// The open 3D views, the one attached last first in line for the `view.*` commands.
+    views: Vec<Arc<ViewportShared>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        for v in &self.views {
+            v.detach();
+        }
+    }
 }
 
 impl Default for Session {
@@ -61,7 +90,7 @@ impl Default for Session {
 impl Session {
     /// A session with an empty scene, in object mode.
     pub fn new() -> Self {
-        Self { scene: Scene::new(), mode: Mode::Object }
+        Self { scene: Scene::new(), mode: Mode::Object, meshes: HashMap::new(), views: Vec::new() }
     }
 
     /// The document's scene.
@@ -89,6 +118,33 @@ impl Session {
             }
             "scene.objects" => Ok(self.objects_json()),
             "session.mode" => Ok(json!({"mode": self.mode.name()})),
+            "viewport.attach" => {
+                let (w, h, scale) = size_params(params)?;
+                let style = style_param(params.get("style"), Style::default())?;
+                let view = ViewportShared::attach(w, h, scale, style, Arc::new(self.render_scene()))?;
+                let id = view.id;
+                self.views.push(view);
+                Ok(json!({"viewport": id}))
+            }
+            "viewport.resize" => {
+                let (w, h, scale) = size_params(params)?;
+                self.view(params)?.with(|v| v.resize(w, h, scale))?;
+                Ok(json!({}))
+            }
+            "viewport.detach" => {
+                let view = self.view(params)?;
+                view.detach();
+                self.views.retain(|v| !Arc::ptr_eq(v, &view));
+                Ok(json!({}))
+            }
+            "viewport.style" => {
+                let view = self.view(params)?;
+                let style = style_param(params.get("style"), Style::default())?;
+                view.with(|v| v.set_style(style));
+                Ok(json!({}))
+            }
+            "viewport.stats" => Ok(self.view(params)?.with(|v| v.stats())),
+            "viewport.camera" => Ok(self.view(params)?.with(|v| v.camera_json())),
             other => Err(format!("there is no method {other}")),
         }
     }
@@ -97,7 +153,42 @@ impl Session {
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         let spec = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| format!("there is no command {id}"))?;
         (spec.enabled)(self)?;
-        (spec.run)(self, params)
+        let out = (spec.run)(self, params)?;
+        if !id.starts_with("view.") {
+            let scene = Arc::new(self.render_scene());
+            for v in &self.views {
+                v.with(|v| v.set_scene(Arc::clone(&scene)));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The view a `viewport.*` call names, by its `viewport` id.
+    fn view(&self, params: &Value) -> Result<Arc<ViewportShared>, String> {
+        let id = params.get("viewport").and_then(Value::as_u64).ok_or("needs a \"viewport\" id")?;
+        self.views.iter().find(|v| v.id == id).cloned().ok_or_else(|| format!("this session has no 3D view {id}"))
+    }
+
+    /// The view the `view.*` commands act on: the one attached last.
+    pub(crate) fn active_view(&self) -> Result<&Arc<ViewportShared>, String> {
+        self.views.last().ok_or_else(|| "no 3D view is open".to_owned())
+    }
+
+    /// What the views draw: each mesh where it sits in the world, and each empty.
+    fn render_scene(&self) -> RenderScene {
+        let mut out = RenderScene::default();
+        for o in self.scene.objects() {
+            let Some(model) = self.scene.world_matrix(o.id) else { continue };
+            match o.kind {
+                ObjectKind::Empty => out.empties.push(model),
+                ObjectKind::Mesh => {
+                    if let Some(mesh) = self.meshes.get(&o.id) {
+                        out.meshes.push(MeshInstance { mesh: Arc::clone(mesh), model });
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn objects_json(&self) -> Value {
@@ -105,7 +196,10 @@ impl Session {
             self.scene
                 .objects()
                 .iter()
-                .map(|o| json!({"id": o.id.get(), "name": o.name, "kind": o.kind.name(), "parent": o.parent.map(Id::get)}))
+                .map(|o| {
+                    let triangles = self.meshes.get(&o.id).map(|m| m.triangle_count());
+                    json!({"id": o.id.get(), "name": o.name, "kind": o.kind.name(), "parent": o.parent.map(Id::get), "triangles": triangles})
+                })
                 .collect(),
         )
     }
@@ -114,6 +208,52 @@ impl Session {
         let name = name.map_or_else(|| format!("Empty {}", self.scene.objects().len() + 1), str::to_owned);
         self.scene.add(name, ObjectKind::Empty, Transform::IDENTITY)
     }
+
+    fn add_mesh(&mut self, name: String, mesh: TriMesh) -> Id {
+        let id = self.scene.add(name, ObjectKind::Mesh, Transform::IDENTITY);
+        self.meshes.insert(id, Arc::new(mesh));
+        id
+    }
+
+    fn delete(&mut self, id: Id) -> Result<(), String> {
+        self.scene.remove(id).map_err(|e| e.to_string())?;
+        self.meshes.remove(&id);
+        Ok(())
+    }
+}
+
+/// A view's `width` and `height` in pixels and its `scale` (pixels per point).
+fn size_params(params: &Value) -> Result<(u32, u32, f32), String> {
+    let dim = |k: &str| params.get(k).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).ok_or_else(|| format!("needs a \"{k}\" in pixels"));
+    let scale = params.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+    Ok((dim("width")?, dim("height")?, scale))
+}
+
+/// A style from JSON: any of `Style`'s colours by name, each `[r, g, b]` from 0 to 1. Names left out keep `base`'s.
+fn style_param(value: Option<&Value>, base: Style) -> Result<Style, String> {
+    let Some(value) = value else { return Ok(base) };
+    let map = value.as_object().ok_or("a style must be an object of colours")?;
+    let mut style = base;
+    for (name, v) in map {
+        let slot = match name.as_str() {
+            "background" => &mut style.background,
+            "grid" => &mut style.grid,
+            "axis_x" => &mut style.axis_x,
+            "axis_z" => &mut style.axis_z,
+            "mesh" => &mut style.mesh,
+            "empty" => &mut style.empty,
+            "stroke" => &mut style.stroke,
+            "tilt" => &mut style.tilt,
+            other => return Err(format!("a style has no colour {other}")),
+        };
+        let parts: Vec<f32> = v.as_array().into_iter().flatten().filter_map(Value::as_f64).map(|c| c as f32).collect();
+        let [r, g, b] = parts[..] else { return Err(format!("the colour {name} must be [r, g, b]")) };
+        if [r, g, b].iter().any(|c| !(0.0..=1.0).contains(c)) {
+            return Err(format!("the colour {name} must be three numbers from 0 to 1"));
+        }
+        *slot = [r, g, b];
+    }
+    Ok(style)
 }
 
 #[cfg(test)]
