@@ -58,8 +58,10 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 /** The five modes, each a `mode.*` command in the engine. Only Object mode is built; the engine says why the rest are off. */
 private val MODES = listOf(
@@ -82,7 +84,6 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
     var state by remember { mutableStateOf(SceneState()) }
     var message by remember { mutableStateOf(if (engine == null) tr("The engine library is missing, so nothing can run. Build it with scripts/build-desktop.sh.") else "") }
     var isError by remember { mutableStateOf(engine == null) }
-    var selected by remember { mutableStateOf<Long?>(null) }
     var openPanel by remember { mutableStateOf<String?>("outliner") }
     val scope = rememberCoroutineScope()
 
@@ -92,12 +93,32 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
         scope.launch {
             val result = withContext(Dispatchers.Default) {
                 runCatching {
-                    c.execute(command, buildJsonObject { params.forEach { (k, v) -> if (v is Number) put(k, v) else put(k, v.toString()) } })
+                    c.execute(
+                        command,
+                        buildJsonObject {
+                            params.forEach { (k, v) ->
+                                when (v) {
+                                    is Number -> put(k, v)
+                                    is List<*> -> putJsonArray(k) { v.filterIsInstance<Number>().forEach { add(it) } }
+                                    else -> put(k, v.toString())
+                                }
+                            }
+                        },
+                    )
                     c.read()
                 }
             }
             result.onSuccess { state = it; message = done; isError = false }
                 .onFailure { message = it.message ?: tr("The engine refused that."); isError = true }
+        }
+    }
+
+    // Reads the engine again without running anything: after a click in the view, which the engine turns into a
+    // selection when it is next called.
+    fun refresh() {
+        val c = client ?: return
+        scope.launch {
+            withContext(Dispatchers.Default) { runCatching { c.read() } }.onSuccess { state = it }
         }
     }
 
@@ -109,7 +130,7 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
     }
 
     val outliner = DockPanel("outliner", tr("Outliner"), Lucide.Layers) { modifier ->
-        Outliner(state.objects, selected, onSelect = { selected = it }, modifier)
+        Outliner(state.objects, onSelect = { id -> if (id == null) run("object.selectNone") else run("object.select", mapOf("ids" to listOf(id))) }, modifier)
     }
 
     CanvasWorkspace(
@@ -143,10 +164,10 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                 ) {
                     Icon(Lucide.PenLine, contentDescription = tr("Pen test"), modifier = Modifier.size(18.dp))
                 }
-                val target = selected
+                // Deletes the selection, picked in the view or the outliner.
                 IconButton(
-                    onClick = { if (target != null) run("object.delete", mapOf("id" to target), tr("Deleted the object.")).also { selected = null } },
-                    enabled = client != null && target != null,
+                    onClick = { run("object.delete", done = tr("Deleted the selection.")) },
+                    enabled = client != null && state.objects.any { it.selected },
                 ) {
                     Icon(Lucide.Trash2, contentDescription = tr("Delete object"), modifier = Modifier.size(18.dp))
                 }
@@ -172,6 +193,7 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                 if (dark) DarkView else LightView,
                 runCommand = { command, params -> run(command, params) },
                 onStats = { stats = it },
+                onRelease = { refresh() },
                 modifier = modifier,
             )
         },
@@ -211,7 +233,7 @@ private fun oneDecimal(v: Double): String {
 
 /** The scene's objects, one row each; a row selects its object for Delete. */
 @Composable
-private fun Outliner(objects: List<SceneObject>, selected: Long?, onSelect: (Long?) -> Unit, modifier: Modifier) {
+private fun Outliner(objects: List<SceneObject>, onSelect: (Long?) -> Unit, modifier: Modifier) {
     if (objects.isEmpty()) {
         Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.Top) {
             Text(tr("The scene is empty. Add a sphere or an empty with the buttons above."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -220,11 +242,12 @@ private fun Outliner(objects: List<SceneObject>, selected: Long?, onSelect: (Lon
     }
     LazyColumn(modifier.fillMaxSize()) {
         items(objects, key = { it.id }) { o ->
-            val isSelected = o.id == selected
+            val isSelected = o.selected
             Row(
                 Modifier.fillMaxWidth()
                     .background(if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
-                    .clickable { onSelect(if (isSelected) null else o.id) }
+                    // A selected row clicked on its own clears the selection; otherwise the row becomes the selection.
+                    .clickable { onSelect(if (isSelected && objects.count { it.selected } == 1) null else o.id) }
                     .semantics { this.selected = isSelected }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {

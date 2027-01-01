@@ -60,13 +60,15 @@ class ViewPalette(
     val axisZ: Color,
     val mesh: Color,
     val empty: Color,
+    /** What is selected: the engine tints selected meshes with it and outlines their bounds, so it is never colour alone. */
+    val selected: Color,
     /** The pen test's strokes and tilt marks. */
     val stroke: Color,
     val tilt: Color,
 ) {
     /** As `viewport.style` takes it: each colour `[r, g, b]` from 0 to 1. */
     fun toStyle(): JsonObject = buildJsonObject {
-        for ((name, c) in listOf("background" to background, "grid" to grid, "axis_x" to axisX, "axis_z" to axisZ, "mesh" to mesh, "empty" to empty, "stroke" to stroke, "tilt" to tilt)) {
+        for ((name, c) in listOf("background" to background, "grid" to grid, "axis_x" to axisX, "axis_z" to axisZ, "mesh" to mesh, "empty" to empty, "selected" to selected, "stroke" to stroke, "tilt" to tilt)) {
             put(name, buildJsonArray { add(c.red); add(c.green); add(c.blue) })
         }
     }
@@ -79,6 +81,7 @@ val LightView = ViewPalette(
     axisZ = Color(0xFF2E6FB8),
     mesh = Color(0xFFB4BAC3),
     empty = Color(0xFF1F6FC5),
+    selected = Color(0xFFB85C00),
     stroke = Color(0xFF1F6FC5),
     tilt = Color(0xFFB86A12),
 )
@@ -90,6 +93,7 @@ val DarkView = ViewPalette(
     axisZ = Color(0xFF5E97D8),
     mesh = Color(0xFFA8ADB5),
     empty = Color(0xFF84B0DF),
+    selected = Color(0xFFF0A040),
     stroke = Color(0xFF84B0DF),
     tilt = Color(0xFFE8A54A),
 )

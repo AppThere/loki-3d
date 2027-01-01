@@ -517,6 +517,29 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.pick",
+        label: "Pick in the view",
+        menu: "Select/Pick in the view",
+        shortcut: "",
+        params: "x: number (pixels from the view's left edge); y: number (pixels from its top edge); extend: boolean (optional, false: adds to the selection, or takes the active object out of it)",
+        enabled: has_view,
+        undo: None,
+        run: |s, p| {
+            let coordinate = |k: &str| {
+                p.get(k).and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n as f32).ok_or_else(|| format!("needs \"{k}\" in pixels"))
+            };
+            let (x, y) = (coordinate("x")?, coordinate("y")?);
+            let extend = p.get("extend").and_then(Value::as_bool).unwrap_or(false);
+            let picked = s.active_view()?.with(|v| v.pick_at(x, y));
+            s.apply_pick(picked, extend);
+            let mut out = s.selection_json();
+            if let Some(map) = out.as_object_mut() {
+                map.insert("picked".to_owned(), json!(picked));
+            }
+            Ok(out)
+        },
+    },
+    CommandSpec {
         id: "view.frameAll",
         label: "Frame all",
         menu: "View/Frame all",

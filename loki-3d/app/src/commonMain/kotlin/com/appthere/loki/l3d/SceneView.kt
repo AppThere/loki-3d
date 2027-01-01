@@ -74,6 +74,9 @@ private val renderThread = Dispatchers.Default.limitedParallelism(1)
  * as packed samples, where the gestures are; the keys below go through commands, so the view works without a pointer:
  *
  * arrows orbit, + and − zoom, Home frames everything.
+ *
+ * A click or tap on an object selects it in the engine; [onRelease] is called when a pointer goes up, so the window
+ * reads the scene again and shows the new selection.
  */
 @Composable
 fun SceneView(
@@ -82,6 +85,7 @@ fun SceneView(
     palette: ViewPalette,
     runCommand: (String, Map<String, Any>) -> Unit,
     onStats: (ViewStats) -> Unit,
+    onRelease: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -92,6 +96,7 @@ fun SceneView(
     val scale = LocalDensity.current.density
     val focus = remember { FocusRequester() }
     val statsSink by rememberUpdatedState(onStats)
+    val releaseSink by rememberUpdatedState(onRelease)
     val packer = remember { InputPacker() }
 
     // Open the view once it has a size, then keep the engine told of its size.
@@ -174,6 +179,7 @@ fun SceneView(
                         for (change in event.changes) pack(packer, event, change)
                         if (packer.count > 0) f.input(id, packer.packed(), packer.count)
                         event.changes.forEach { it.consume() }
+                        if (event.type == PointerEventType.Release) releaseSink()
                     }
                 }
             },
@@ -181,7 +187,7 @@ fun SceneView(
     ) {
         val id = view
         if (id != null && frames != null) {
-            WindowSurface(id, frames, onActive = { onSurface = it }, onPress = { runCatching { focus.requestFocus() } }, modifier = Modifier.fillMaxSize())
+            WindowSurface(id, frames, onActive = { onSurface = it }, onPress = { runCatching { focus.requestFocus() } }, onRelease = { releaseSink() }, modifier = Modifier.fillMaxSize())
         }
         val frame = image
         if (frame != null && !onSurface) Image(frame, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())

@@ -23,7 +23,7 @@ const val APP_NAME = "Loki 3D"
 fun openEngine(): NativeSession? = runCatching { nativeSession("l3d_ffi").oneCallAtATime() }.getOrNull()
 
 /** One object of the scene, as `scene.objects` lists it; [triangles] for a mesh. */
-data class SceneObject(val id: Long, val name: String, val kind: String, val parent: Long?, val triangles: Long? = null)
+data class SceneObject(val id: Long, val name: String, val kind: String, val parent: Long?, val triangles: Long? = null, val selected: Boolean = false)
 
 /** What `viewport.stats` says about a 3D view. */
 data class ViewStats(
@@ -58,7 +58,10 @@ class SceneClient(transport: EngineTransport) : EngineClient(transport) {
         val objects = (call("scene.objects") as? JsonArray).orEmpty().mapNotNull { o ->
             val obj = o as? JsonObject ?: return@mapNotNull null
             val id = obj["id"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
-            SceneObject(id, obj["name"].text(), obj["kind"].text(), obj["parent"]?.jsonPrimitive?.longOrNull, obj["triangles"]?.jsonPrimitive?.longOrNull)
+            SceneObject(
+                id, obj["name"].text(), obj["kind"].text(), obj["parent"]?.jsonPrimitive?.longOrNull, obj["triangles"]?.jsonPrimitive?.longOrNull,
+                obj["selected"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
         }
         val disabled = (commandState() as? JsonObject)?.get("disabled")?.let { it as? JsonObject }.orEmpty()
             .mapValues { it.value.text() }

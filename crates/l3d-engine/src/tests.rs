@@ -288,6 +288,65 @@ mod views {
         assert_eq!(s.call("viewport.stats", &json!({"viewport": view})).unwrap()["strokes"], 0);
     }
 
+    fn selected(s: &mut Session) -> Vec<u64> {
+        let out = s.call("session.selection", &json!({})).unwrap();
+        out["selected"].as_array().unwrap().iter().filter_map(Value::as_u64).collect()
+    }
+
+    fn click(view: u64, device: Device, x: f32, y: f32, flags: u16) {
+        let mut down = at(device, Phase::Down, x, y, input::PRIMARY, 0);
+        let mut up = at(device, Phase::Up, x + 1.0, y, 0, 80);
+        (down.flags, up.flags) = (flags, flags);
+        send(view, &[down, up]);
+    }
+
+    #[test]
+    fn clicking_an_object_selects_it_and_dragging_across_it_does_not() {
+        let mut s = Session::new();
+        let sphere = s.execute("object.addSphere", &json!({"detail": 2})).unwrap()["id"].as_u64().unwrap();
+        let view = attach(&mut s);
+        s.execute("view.frameAll", &json!({})).unwrap();
+        s.execute("object.selectNone", &json!({})).unwrap();
+
+        click(view, Device::Mouse, 100.0, 50.0, 0);
+        assert_eq!(selected(&mut s), vec![sphere], "a click on the sphere selects it");
+        click(view, Device::Mouse, 2.0, 2.0, 0);
+        assert!(selected(&mut s).is_empty(), "a click on empty space selects nothing");
+
+        let before = camera(&mut s, view);
+        send(
+            view,
+            &[
+                at(Device::Mouse, Phase::Down, 100.0, 50.0, input::PRIMARY, 0),
+                at(Device::Mouse, Phase::Move, 160.0, 50.0, input::PRIMARY, 16),
+                at(Device::Mouse, Phase::Up, 160.0, 50.0, 0, 32),
+            ],
+        );
+        assert!(selected(&mut s).is_empty(), "a drag turns the view and selects nothing");
+        assert_ne!(camera(&mut s, view)["yaw"], before["yaw"]);
+
+        s.execute("view.frameAll", &json!({})).unwrap();
+        click(view, Device::Touch, 100.0, 50.0, 0);
+        assert_eq!(selected(&mut s), vec![sphere], "a tap selects too");
+        click(view, Device::Mouse, 100.0, 50.0, input::SHIFT);
+        assert!(selected(&mut s).is_empty(), "Shift-clicking the active object takes it out");
+    }
+
+    #[test]
+    fn picking_by_number_selects_what_a_click_there_would() {
+        let mut s = Session::new();
+        let sphere = s.execute("object.addSphere", &json!({"detail": 2})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.selectNone", &json!({})).unwrap();
+        let _view = attach(&mut s);
+        s.execute("view.frameAll", &json!({})).unwrap();
+        let out = s.execute("view.pick", &json!({"x": 100.0, "y": 50.0})).unwrap();
+        assert_eq!(out["picked"], sphere);
+        assert_eq!(selected(&mut s), vec![sphere]);
+        let out = s.execute("view.pick", &json!({"x": 1.0, "y": 99.0, "extend": true})).unwrap();
+        assert!(out["picked"].is_null());
+        assert_eq!(selected(&mut s), vec![sphere], "an extending click on empty space keeps the selection");
+    }
+
     #[test]
     fn view_commands_need_a_view_and_framing_fits_the_scene() {
         let mut s = Session::new();
