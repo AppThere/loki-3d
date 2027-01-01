@@ -23,6 +23,9 @@ draws straight onto a window surface of its own.
   changes the document is one undo step, and one that fails changes nothing. Only Object mode is built; the others are refused with the reason,
   so no tool pretends to work. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
+  A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;
+  `view.pick` does the same for a point given by number. Selected meshes are tinted and their bounds outlined, and
+  the outliner shows the same selection.
 - The window (`loki-3d/`) shows the view with the mode rail, an outliner and a status bar that gives the frame time,
   the triangles drawn and the pen's last reading. Arrow keys orbit, plus and minus zoom, and Home frames everything.
   On Android the view is a `SurfaceView` the engine draws on, and its touch, pen, hover and wheel events go to the

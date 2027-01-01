@@ -14,6 +14,8 @@ pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8U
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Grid lines each side of the centre line.
 const GRID_LINES: i32 = 20;
+/// How far a selected mesh's colour moves toward the selection colour, 0 to 1.
+const SELECTED_TINT: f32 = 0.6;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -479,10 +481,14 @@ impl ViewRenderer {
             self.objects = Some((buffer, group, slots));
         }
         let Some((buffer, _, _)) = self.objects.as_ref() else { return false };
-        let color = linear(style.mesh);
+        let plain = linear(style.mesh);
+        let selected = linear(style.selected);
+        // A selected mesh keeps a little of its own colour, so its shading still reads under the tint.
+        let tinted: [f32; 3] = std::array::from_fn(|i| plain[i] + (selected[i] - plain[i]) * SELECTED_TINT);
         let Ok(stride) = usize::try_from(self.object_stride) else { return false };
         let mut bytes = vec![0u8; stride * needed];
         for (slot, instance) in bytes.chunks_exact_mut(stride).zip(&scene.meshes) {
+            let color = if instance.selected { tinted } else { plain };
             let data = ObjectUniform {
                 model: instance.model.to_cols_array_2d(),
                 normal: instance.model.inverse().transpose().to_cols_array_2d(),
@@ -564,12 +570,37 @@ fn scene_lines(scene: &RenderScene, camera: &OrbitCamera, style: &Style) -> Vec<
     line(Vec3::new(cx - half, 0.0, 0.0), Vec3::new(cx + half, 0.0, 0.0), rgba(style.axis_x, 1.0));
     line(Vec3::new(0.0, 0.0, cz - half), Vec3::new(0.0, 0.0, cz + half), rgba(style.axis_z, 1.0));
     let empty = rgba(style.empty, 1.0);
-    for m in &scene.empties {
+    let selected = rgba(style.selected, 1.0);
+    for e in &scene.empties {
+        let color = if e.selected { selected } else { empty };
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-            line(m.transform_point3(-axis * 0.5), m.transform_point3(axis * 0.5), empty);
+            line(e.model.transform_point3(-axis * 0.5), e.model.transform_point3(axis * 0.5), color);
+        }
+        if e.selected {
+            outline_box(&mut line, &e.model, Vec3::splat(-0.5), Vec3::splat(0.5), selected);
+        }
+    }
+    // The selection is shown by shape as well as by colour: each selected mesh's bounding box is outlined.
+    for m in scene.meshes.iter().filter(|m| m.selected) {
+        if let Some((lo, hi)) = m.mesh.bounds() {
+            outline_box(&mut line, &m.model, lo, hi, selected);
         }
     }
     out
+}
+
+/// The twelve edges of the box from `lo` to `hi` in object space, placed in the world by `model`.
+fn outline_box(line: &mut impl FnMut(Vec3, Vec3, [f32; 4]), model: &glam::Mat4, lo: Vec3, hi: Vec3, color: [f32; 4]) {
+    let corner = |i: usize| {
+        model.transform_point3(Vec3::new(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
+        ))
+    };
+    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+        line(corner(a), corner(b), color);
+    }
 }
 
 /// The pen test's strokes as triangles: a ribbon as wide as the pressure, and a short mark at each sample that leans

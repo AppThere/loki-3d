@@ -41,9 +41,10 @@ internal object AndroidViewSurface {
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
-actual fun WindowSurface(view: Long, frames: ViewFrames, onActive: (Boolean) -> Unit, onPress: () -> Unit, modifier: Modifier) {
+actual fun WindowSurface(view: Long, frames: ViewFrames, onActive: (Boolean) -> Unit, onPress: () -> Unit, onRelease: () -> Unit, modifier: Modifier) {
     val active by rememberUpdatedState(onActive)
     val press by rememberUpdatedState(onPress)
+    val release by rememberUpdatedState(onRelease)
     key(view) {
         AndroidView(
             factory = { context ->
@@ -53,6 +54,7 @@ actual fun WindowSurface(view: Long, frames: ViewFrames, onActive: (Boolean) -> 
                     packer.clear()
                     packMotion(packer, m)
                     if (packer.count > 0) frames.input(view, packer.packed(), packer.count)
+                    if (m.actionMasked == MotionEvent.ACTION_UP || m.actionMasked == MotionEvent.ACTION_POINTER_UP) release()
                     return true
                 }
                 SurfaceView(context).apply {

@@ -9,6 +9,7 @@
 //! * [`Gpu::shared`] opens the one GPU device every view shares, the first time a view is drawn.
 //! * [`ViewRenderer`] draws one view: [`ViewRenderer::render`] takes a [`RenderScene`], an [`OrbitCamera`], a
 //!   [`Style`] and an [`Overlay`] and answers an [`Image`].
+//! * [`RenderScene::pick`] answers which object is under a point of the view, for clicking to select.
 
 use std::sync::Arc;
 
@@ -17,6 +18,7 @@ use l3d_mesh::TriMesh;
 
 mod camera;
 mod gpu;
+mod pick;
 mod surface;
 mod view;
 
@@ -29,19 +31,33 @@ pub use wgpu;
 /// One mesh to draw, where it is in the world.
 #[derive(Clone, Debug)]
 pub struct MeshInstance {
+    /// The object the mesh belongs to, as the engine names it: [`RenderScene::pick`] answers it.
+    pub id: u64,
     /// Shared with the document, so a scene snapshot copies no vertices. The renderer keeps each mesh on the GPU for as
     /// long as the same `Arc` is drawn.
     pub mesh: Arc<TriMesh>,
     /// Object space to world space.
     pub model: Mat4,
+    /// Drawn in the style's selection colour, with its bounding box outlined.
+    pub selected: bool,
+}
+
+/// An empty, drawn as a small axis cross.
+#[derive(Clone, Copy, Debug)]
+pub struct EmptyInstance {
+    /// The object, as the engine names it: [`RenderScene::pick`] answers it.
+    pub id: u64,
+    /// Object space to world space.
+    pub model: Mat4,
+    /// Drawn in the style's selection colour, with a box around it.
+    pub selected: bool,
 }
 
 /// What a view draws: a snapshot of the document, made by the engine whenever the document changes.
 #[derive(Clone, Debug, Default)]
 pub struct RenderScene {
     pub meshes: Vec<MeshInstance>,
-    /// Empties, drawn as small axis crosses: each is object space to world space.
-    pub empties: Vec<Mat4>,
+    pub empties: Vec<EmptyInstance>,
 }
 
 impl RenderScene {
@@ -58,7 +74,7 @@ impl RenderScene {
                 .map(|i| Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }));
             Some(box_corners.map(|c| m.model.transform_point3(c)))
         });
-        let points: Vec<Vec3> = corners.flatten().chain(self.empties.iter().map(|m| m.transform_point3(Vec3::ZERO))).collect();
+        let points: Vec<Vec3> = corners.flatten().chain(self.empties.iter().map(|e| e.model.transform_point3(Vec3::ZERO))).collect();
         let first = *points.first()?;
         let (lo, hi) = points.iter().fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
         let center = (lo + hi) / 2.0;
@@ -80,6 +96,8 @@ pub struct Style {
     pub axis_z: Rgb,
     pub mesh: Rgb,
     pub empty: Rgb,
+    /// What is selected: selected meshes are tinted with it and outlined by their bounding box in it.
+    pub selected: Rgb,
     /// The pen test's strokes.
     pub stroke: Rgb,
     /// The pen test's tilt marks.
@@ -95,6 +113,7 @@ impl Default for Style {
             axis_z: [0.33, 0.52, 0.82],
             mesh: [0.72, 0.73, 0.75],
             empty: [0.85, 0.85, 0.85],
+            selected: [0.94, 0.63, 0.25],
             stroke: [0.52, 0.69, 0.87],
             tilt: [0.95, 0.75, 0.35],
         }

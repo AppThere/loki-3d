@@ -11,6 +11,9 @@
 //! * Touch: one finger orbits; two fingers pan and pinch. A touch is ignored while a pen is on or near the screen, and
 //!   for half a second after, so a resting palm doesn't move the view.
 //! * Pen: orbits like a mouse, or draws pressure and tilt test strokes when the pen test is on (`view.penTest`).
+//! * A click (the primary button, a tap or a pen tap that goes down and up without moving) picks what is under it;
+//!   with Shift it adds to the selection. The view works out what was hit there and then, with the camera as it was,
+//!   and keeps it for the session, which owns the selection and takes it at the start of its next call.
 //!
 //! A view draws only when something changed: [`frame`] answers `None` otherwise.
 //!
@@ -33,6 +36,12 @@ const MAX_PENDING: usize = 8192;
 const PALM_NS: u64 = 500_000_000;
 /// How fast a dolly drag moves the camera: the distance changes by a factor of e for each 200 points dragged.
 const DOLLY_PER_POINT: f32 = 0.005;
+/// How far, in points, a pointer may wander between going down and up and still count as a click.
+const CLICK_SLOP: f32 = 6.0;
+/// How near, in points, a click must fall to an empty's cross to pick it.
+const PICK_REACH: f32 = 8.0;
+/// Clicks a view keeps for the session; a session that stops calling loses the newest, which it would only undo.
+const MAX_PICKS: usize = 32;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -137,6 +146,34 @@ struct Pointer {
     x: f32,
     y: f32,
     buttons: u32,
+    /// Where it went down.
+    start_x: f32,
+    start_y: f32,
+    /// Whether it has wandered past [`CLICK_SLOP`], or shared a gesture with another finger, so it is no click.
+    moved: bool,
+}
+
+impl Pointer {
+    fn down(device: Device, s: &InputSample, buttons: u32) -> Self {
+        Self { device, x: s.x, y: s.y, buttons, start_x: s.x, start_y: s.y, moved: false }
+    }
+
+    /// Notes a move to `x`, `y`, at `scale` pixels a point.
+    fn track(&mut self, x: f32, y: f32, scale: f32) {
+        (self.x, self.y) = (x, y);
+        if glam_len(x - self.start_x, y - self.start_y) > CLICK_SLOP * scale {
+            self.moved = true;
+        }
+    }
+}
+
+/// What a click in the view picked, for the session to select.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pick {
+    /// The object under the click, as the engine names it; `None` for empty space.
+    pub(crate) id: Option<u64>,
+    /// Shift was held: add to the selection rather than replace it.
+    pub(crate) extend: bool,
 }
 
 /// The last pen reading, for the status bar.
@@ -164,6 +201,8 @@ pub struct ViewState {
     strokes: Vec<Vec<StrokePoint>>,
     drawing: Option<u32>,
     pointers: HashMap<u32, Pointer>,
+    /// Clicks picked and not yet taken by the session.
+    picks: Vec<Pick>,
     pen: PenReading,
     pen_down: bool,
     dirty: bool,
@@ -188,6 +227,7 @@ impl ViewState {
             strokes: Vec::new(),
             drawing: None,
             pointers: HashMap::new(),
+            picks: Vec::new(),
             pen: PenReading::default(),
             pen_down: false,
             dirty: true,
@@ -244,6 +284,23 @@ impl ViewState {
             self.camera = OrbitCamera::default();
         }
         self.dirty = true;
+    }
+
+    /// The object drawn at pixel `x`, `y` of the view, as the engine names it; `None` for empty space.
+    pub(crate) fn pick_at(&self, x: f32, y: f32) -> Option<u64> {
+        self.scene.pick(&self.camera, self.width, self.height, x, y, PICK_REACH * self.scale)
+    }
+
+    /// The clicks picked since the session last took them, oldest first.
+    pub(crate) fn take_picks(&mut self) -> Vec<Pick> {
+        std::mem::take(&mut self.picks)
+    }
+
+    fn click(&mut self, x: f32, y: f32, extend: bool) {
+        if self.picks.len() < MAX_PICKS {
+            let id = self.pick_at(x, y);
+            self.picks.push(Pick { id, extend });
+        }
     }
 
     fn aspect(&self) -> f32 {
@@ -414,10 +471,23 @@ impl ViewState {
         }
         match s.phase {
             Phase::Down => {
-                self.pointers.insert(s.pointer, Pointer { device: Device::Touch, x: s.x, y: s.y, buttons: input::PRIMARY });
+                let mut finger = Pointer::down(Device::Touch, s, input::PRIMARY);
+                // A second finger makes a gesture, so neither is a tap.
+                for other in self.pointers.values_mut().filter(|p| p.device == Device::Touch) {
+                    other.moved = true;
+                    finger.moved = true;
+                }
+                self.pointers.insert(s.pointer, finger);
             }
             Phase::Move => self.touch_move(s),
-            Phase::Up | Phase::Cancel => {
+            Phase::Up => {
+                if let Some(finger) = self.pointers.remove(&s.pointer)
+                    && !finger.moved
+                {
+                    self.click(s.x, s.y, false);
+                }
+            }
+            Phase::Cancel => {
                 self.pointers.remove(&s.pointer);
             }
             _ => {}
@@ -440,8 +510,9 @@ impl ViewState {
             }
             _ => {}
         }
+        let scale = self.scale;
         if let Some(p) = self.pointers.get_mut(&s.pointer) {
-            (p.x, p.y) = (s.x, s.y);
+            p.track(s.x, s.y, scale);
         }
         self.dirty = true;
     }
@@ -465,12 +536,13 @@ impl ViewState {
     fn drag(&mut self, s: &InputSample, buttons: u32) {
         match s.phase {
             Phase::Down => {
-                self.pointers.insert(s.pointer, Pointer { device: s.device, x: s.x, y: s.y, buttons });
+                self.pointers.insert(s.pointer, Pointer::down(s.device, s, buttons));
             }
             Phase::Move => {
+                let scale = self.scale;
                 let Some(p) = self.pointers.get_mut(&s.pointer) else { return };
-                let (dx, dy) = ((s.x - p.x) / self.scale, (s.y - p.y) / self.scale);
-                (p.x, p.y) = (s.x, s.y);
+                let (dx, dy) = ((s.x - p.x) / scale, (s.y - p.y) / scale);
+                p.track(s.x, s.y, scale);
                 let held = p.buttons | buttons;
                 let shift = s.flags & input::SHIFT != 0;
                 let ctrl = s.flags & input::CTRL != 0;
@@ -485,7 +557,15 @@ impl ViewState {
                 }
                 self.dirty = true;
             }
-            Phase::Up | Phase::Cancel => {
+            Phase::Up => {
+                let Some(p) = self.pointers.remove(&s.pointer) else { return };
+                // Only the primary button clicks: the others, the pen's barrel and Ctrl are for moving the view.
+                let primary_only = p.buttons & input::PRIMARY != 0 && p.buttons & (input::SECONDARY | input::MIDDLE | input::BARREL) == 0;
+                if !p.moved && primary_only && s.flags & input::CTRL == 0 {
+                    self.click(s.x, s.y, s.flags & input::SHIFT != 0);
+                }
+            }
+            Phase::Cancel => {
                 self.pointers.remove(&s.pointer);
             }
             _ => {}

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3};
 use l3d_mesh::TriMesh;
 
-use crate::{Gpu, MeshInstance, OrbitCamera, Overlay, RenderScene, StrokePoint, Style, ViewRenderer};
+use crate::{EmptyInstance, Gpu, MeshInstance, OrbitCamera, Overlay, RenderScene, StrokePoint, Style, ViewRenderer};
 
 fn gpu() -> Option<Arc<Gpu>> {
     match Gpu::shared() {
@@ -17,7 +17,7 @@ fn gpu() -> Option<Arc<Gpu>> {
 
 fn sphere_scene() -> RenderScene {
     let mesh = Arc::new(TriMesh::icosphere(1.0, 3).expect("sphere"));
-    RenderScene { meshes: vec![MeshInstance { mesh, model: Mat4::IDENTITY }], empties: Vec::new() }
+    RenderScene { meshes: vec![MeshInstance { id: 1, mesh, model: Mat4::IDENTITY, selected: false }], empties: Vec::new() }
 }
 
 fn pixel(image: &crate::Image, x: u32, y: u32) -> [u8; 4] {
@@ -96,4 +96,46 @@ fn a_view_too_big_for_the_gpu_is_refused() {
     let overlay = Overlay { strokes: &[], scale: 1.0 };
     let result = renderer.render(0, 10, &RenderScene::default(), &OrbitCamera::default(), &Style::default(), &overlay);
     assert!(result.is_err());
+}
+
+/// A camera looking straight down −Z at the origin from 6 units away, and the pixel at the middle of a 200 × 100 view.
+fn looking_down_z() -> (OrbitCamera, f32, f32) {
+    (OrbitCamera { yaw: 0.0, pitch: 0.0, ..OrbitCamera::default() }, 100.0, 50.0)
+}
+
+#[test]
+fn a_click_picks_the_nearest_object_under_it_and_nothing_beside_it() {
+    let (camera, cx, cy) = looking_down_z();
+    let mesh = Arc::new(TriMesh::icosphere(1.0, 2).expect("sphere"));
+    let at = |z: f32, id| MeshInstance { id, mesh: Arc::clone(&mesh), model: Mat4::from_translation(Vec3::new(0.0, 0.0, z)), selected: false };
+    // The far sphere is listed first, so the pick has to compare distances rather than take the first it meets.
+    let scene = RenderScene { meshes: vec![at(-3.0, 1), at(0.0, 2)], empties: Vec::new() };
+    assert_eq!(scene.pick(&camera, 200, 100, cx, cy, 8.0), Some(2));
+    assert_eq!(scene.pick(&camera, 200, 100, 2.0, 2.0, 8.0), None);
+}
+
+#[test]
+fn a_click_near_an_empty_picks_it_unless_a_mesh_hides_it() {
+    let (camera, cx, cy) = looking_down_z();
+    let empty = |z: f32| EmptyInstance { id: 7, model: Mat4::from_translation(Vec3::new(0.0, 0.0, z)), selected: false };
+    let alone = RenderScene { meshes: Vec::new(), empties: vec![empty(0.0)] };
+    assert_eq!(alone.pick(&camera, 200, 100, cx + 3.0, cy + 3.0, 8.0), Some(7));
+    assert_eq!(alone.pick(&camera, 200, 100, cx + 60.0, cy, 8.0), None);
+    let mesh = Arc::new(TriMesh::icosphere(1.0, 2).expect("sphere"));
+    let hidden = RenderScene { meshes: vec![MeshInstance { id: 1, mesh, model: Mat4::IDENTITY, selected: false }], empties: vec![empty(-3.0)] };
+    assert_eq!(hidden.pick(&camera, 200, 100, cx, cy, 8.0), Some(1));
+}
+
+#[test]
+fn a_selected_mesh_is_drawn_in_another_colour() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = ViewRenderer::new(gpu);
+    let style = Style::default();
+    let (camera, _, _) = looking_down_z();
+    let mut scene = sphere_scene();
+    let overlay = Overlay { strokes: &[], scale: 1.0 };
+    let plain = renderer.render(64, 64, &scene, &camera, &style, &overlay).expect("render");
+    scene.meshes[0].selected = true;
+    let picked = renderer.render(64, 64, &scene, &camera, &style, &overlay).expect("render");
+    assert!(distance(pixel(&plain, 32, 32), pixel(&picked, 32, 32)) > 30);
 }

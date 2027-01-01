@@ -30,8 +30,13 @@
 //! folders the session was given ([`Session::set_file_roots`]).
 //! * `session.document`: `{"path"}`, the project file the document was opened from or last saved as, or null.
 //!
-//! Every command that changes the document is one undo step, and a command that fails changes nothing. Picking in
-//! the 3D view, handles and the tools come later in phase 1 of the plan.
+//! Clicking or tapping an object in a 3D view selects it, and Shift-clicking adds it to the selection or, when it is
+//! already the active object, takes it out; clicking empty space selects nothing. The view works out what was under
+//! the click and the session applies it at the start of its next call, so a front end reads the scene again after a
+//! pointer goes up. `view.pick` does the same for a point given by number.
+//!
+//! Every command that changes the document is one undo step, and a command that fails changes nothing. Selecting is
+//! not a change to the document. Handles and the tools come later in phase 1 of the plan.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -45,7 +50,7 @@ use l3d_io::project::ProjectObject;
 pub use l3d_io::usd::Format as UsdFormat;
 use l3d_io::{Carried, ExportObject, Imported, Source};
 use l3d_mesh::TriMesh;
-use l3d_render::{MeshInstance, RenderScene, Style};
+use l3d_render::{EmptyInstance, MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
 
 mod commands;
@@ -283,6 +288,7 @@ impl Session {
 
     /// Runs a control-protocol method; the result, or the engine's reason in words a person can read.
     pub fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        self.take_view_picks();
         match method {
             "engine.version" => Ok(json!({"name": APP_NAME, "version": env!("CARGO_PKG_VERSION")})),
             "engine.commands" => Ok(Value::Array(COMMANDS.iter().map(|c| c.describe(self)).collect())),
@@ -348,7 +354,8 @@ impl Session {
         if let (Some(label), Some(before)) = (spec.undo, before) {
             self.history.record(label, before);
         }
-        if !id.starts_with("view.") {
+        // The view commands leave the document as it was, except picking, which changes what is drawn selected.
+        if !id.starts_with("view.") || id == "view.pick" {
             self.refresh_views();
         }
         Ok(out)
@@ -390,21 +397,53 @@ impl Session {
         self.views.last().ok_or_else(|| "no 3D view is open".to_owned())
     }
 
-    /// What the views draw: each mesh where it sits in the world, and each empty.
+    /// What the views draw: each mesh where it sits in the world, and each empty, marked when selected.
     fn render_scene(&self) -> RenderScene {
         let mut out = RenderScene::default();
         for o in self.scene.objects() {
             let Some(model) = self.scene.world_matrix(o.id) else { continue };
+            let (id, selected) = (o.id.get(), self.selection.contains(&o.id));
             match o.kind {
-                ObjectKind::Empty => out.empties.push(model),
+                ObjectKind::Empty => out.empties.push(EmptyInstance { id, model, selected }),
                 ObjectKind::Mesh => {
                     if let Some(mesh) = self.meshes.get(&o.id) {
-                        out.meshes.push(MeshInstance { mesh: Arc::clone(mesh), model });
+                        out.meshes.push(MeshInstance { id, mesh: Arc::clone(mesh), model, selected });
                     }
                 }
             }
         }
         out
+    }
+
+    /// Applies the clicks every view picked since the last call, in order.
+    fn take_view_picks(&mut self) {
+        let picks: Vec<viewport::Pick> = self.views.iter().flat_map(|v| v.with(|s| s.take_picks())).collect();
+        if picks.is_empty() {
+            return;
+        }
+        let before = self.selection.clone();
+        for p in picks {
+            self.apply_pick(p.id, p.extend);
+        }
+        if self.selection != before {
+            self.refresh_views();
+        }
+    }
+
+    /// Selects what a click picked: the object alone, or with `extend` added to the selection (or taken out of it
+    /// when it is already the active object). A click on empty space selects nothing, unless it extends.
+    fn apply_pick(&mut self, id: Option<u64>, extend: bool) {
+        let id = id.and_then(|id| self.scene.objects().iter().map(|o| o.id).find(|o| o.get() == id));
+        match (id, extend) {
+            (Some(id), false) => self.selection = vec![id],
+            (Some(id), true) if self.selection.last() == Some(&id) => self.selection.retain(|s| *s != id),
+            (Some(id), true) => {
+                self.selection.retain(|s| *s != id);
+                self.selection.push(id);
+            }
+            (None, false) => self.selection.clear(),
+            (None, true) => {}
+        }
     }
 
     fn objects_json(&self) -> Value {
@@ -475,6 +514,7 @@ fn style_param(value: Option<&Value>, base: Style) -> Result<Style, String> {
             "axis_z" => &mut style.axis_z,
             "mesh" => &mut style.mesh,
             "empty" => &mut style.empty,
+            "selected" => &mut style.selected,
             "stroke" => &mut style.stroke,
             "tilt" => &mut style.tilt,
             other => return Err(format!("a style has no colour {other}")),

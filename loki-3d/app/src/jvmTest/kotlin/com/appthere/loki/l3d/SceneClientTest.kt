@@ -23,6 +23,17 @@ class SceneClientTest {
     }
 
     @Test
+    fun theSelectionShowsInTheScene() {
+        val engine = assertNotNull(openEngine(), "the engine library did not load")
+        SceneClient(engine).use { c ->
+            c.execute("object.addEmpty")
+            assertTrue(c.read().objects.single().selected, "a new object is selected")
+            c.execute("object.selectNone")
+            assertTrue(c.read().objects.none { it.selected })
+        }
+    }
+
+    @Test
     fun modesThatAreNotBuiltComeWithAReason() {
         val engine = assertNotNull(openEngine(), "the engine library did not load")
         SceneClient(engine).use { c ->
