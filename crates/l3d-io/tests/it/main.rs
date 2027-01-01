@@ -1,5 +1,6 @@
 //! Round trips through glTF and USD, with every file built here in code.
 
+mod project;
 mod usd;
 
 use craft_mesh::{Corner, Limits, Mesh, NONE, Node, Part, Scene, Skin};

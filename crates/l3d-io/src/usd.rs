@@ -39,7 +39,7 @@ pub struct UsdFile {
     data: sdf::Data,
     /// The prim each [`Source`] names, and the transform it was read with: while an object keeps that transform, its
     /// own transform steps are written back as they were.
-    prims: Vec<(Path, Transform)>,
+    pub(crate) prims: Vec<(Path, Transform)>,
     /// The other files a `.usdz` package held (textures, mostly), by their names in the package.
     packaged: Packaged,
 }
@@ -85,13 +85,13 @@ pub fn read(bytes: &[u8]) -> Result<Imported, String> {
         prims.push((path.clone(), placed_as));
         stack.extend(children(&data, &path).into_iter().rev().map(|c| (c, Some(at))));
     }
-    Ok(Imported { objects, carried: Carried(File::Usd(Box::new(UsdFile { data, prims, packaged }))), warnings })
+    Ok(Imported { objects, carried: Carried::new(File::Usd(Box::new(UsdFile { data, prims, packaged })), bytes), warnings })
 }
 
 /// Writes the objects as USD. Objects from a USD `carried` keep everything the file had on them and under them; a
 /// transform is written over the file's own only where the object was moved. Links to prims that moved follow them.
 pub fn write(carried: &Carried, objects: &[ExportObject<'_>], format: Format) -> Result<(Vec<u8>, Vec<String>), String> {
-    let file = match &carried.0 {
+    let file = match &carried.file {
         File::Usd(f) => Some(&**f),
         _ => None,
     };

@@ -39,7 +39,7 @@ pub fn read(bytes: &[u8]) -> Result<Imported, String> {
         });
         stack.extend(node.children.iter().rev().map(|&c| (c, Some(at))));
     }
-    Ok(Imported { objects, carried: Carried(File::Gltf(Box::new(scene))), warnings })
+    Ok(Imported { objects, carried: Carried::new(File::Gltf(Box::new(scene)), bytes), warnings })
 }
 
 /// Writes the objects as a GLB file. Objects from a glTF `carried` keep their mesh, materials, skin, morph targets and the
@@ -47,7 +47,7 @@ pub fn read(bytes: &[u8]) -> Result<Imported, String> {
 /// doesn't write animations yet, so a file's animations are not written either, and the warnings say so.
 pub fn write(carried: &Carried, objects: &[ExportObject<'_>]) -> Result<(Vec<u8>, Vec<String>), String> {
     let empty = craft_mesh::Scene::default();
-    let source: &craft_mesh::Scene = match &carried.0 {
+    let source: &craft_mesh::Scene = match &carried.file {
         File::Gltf(scene) => scene,
         _ => &empty,
     };

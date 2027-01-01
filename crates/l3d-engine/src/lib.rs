@@ -23,9 +23,10 @@
 //! * `viewport.stats`: frames drawn, the last frame's time, triangles, the GPU, the last error and the last pen reading.
 //! * `viewport.camera`: the camera's target, distance, yaw and pitch (degrees) and eye.
 //!
-//! [`Session::open_gltf`] and [`Session::save_gltf`] read and write glTF, and [`Session::open_usd`] and
-//! [`Session::save_usd`] USD; they take bytes, because the commands that name files wait for the automation roots
-//! (phase 1).
+//! [`Session::open_project`] and [`Session::save_project`] read and write Loki 3D's own `.loki3d` project file, which
+//! keeps everything the document holds. [`Session::open_gltf`] and [`Session::save_gltf`] read and write glTF, and
+//! [`Session::open_usd`] and [`Session::save_usd`] USD. They take bytes, because the commands that name files wait for
+//! the automation folders (later in phase 1).
 //!
 //! Every command that changes the document is one undo step, and a command that fails changes nothing. Picking in
 //! the 3D view, handles and the tools come later in phase 1 of the plan.
@@ -35,6 +36,7 @@ use std::sync::Arc;
 
 use history::{History, Snapshot};
 use l3d_core::{Id, ObjectKind, Scene, Transform};
+use l3d_io::project::ProjectObject;
 pub use l3d_io::usd::Format as UsdFormat;
 use l3d_io::{Carried, ExportObject, Imported, Source};
 use l3d_mesh::TriMesh;
@@ -135,6 +137,52 @@ impl Session {
     /// the file itself is read: the other files it refers to aren't, and the warnings say so.
     pub fn open_usd(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
         self.open(l3d_io::usd::read(bytes)?)
+    }
+
+    /// Opens a Loki 3D project file in place of the document, and answers what was damaged and left out. Objects keep
+    /// their ids, and the file the project was opened from comes back with it.
+    pub fn open_project(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
+        let (project, warnings) = l3d_io::project::read(bytes)?;
+        let mut scene = Scene::new();
+        let mut meshes = HashMap::new();
+        let mut sources = HashMap::new();
+        for o in &project.objects {
+            scene.add_with_id(o.id, o.name.clone(), o.kind, o.transform).map_err(|e| e.to_string())?;
+            if let Some(mesh) = &o.mesh {
+                meshes.insert(o.id, Arc::clone(mesh));
+            }
+            if let Some(source) = o.source {
+                sources.insert(o.id, source);
+            }
+        }
+        for o in &project.objects {
+            scene.set_parent(o.id, o.parent).map_err(|e| e.to_string())?;
+        }
+        scene.reserve_id(Id::from_raw(project.last_id));
+        (self.scene, self.meshes, self.sources, self.file) = (scene, meshes, sources, project.carried);
+        self.selection.clear();
+        self.history.clear();
+        self.refresh_views();
+        Ok(warnings)
+    }
+
+    /// The document as a Loki 3D project file, which reopens as it is now.
+    pub fn save_project(&self) -> Result<Vec<u8>, String> {
+        let objects = self
+            .scene
+            .objects()
+            .iter()
+            .map(|o| ProjectObject {
+                id: o.id,
+                name: o.name.clone(),
+                kind: o.kind,
+                parent: o.parent,
+                transform: o.transform,
+                source: self.sources.get(&o.id).copied(),
+                mesh: self.meshes.get(&o.id).cloned(),
+            })
+            .collect::<Vec<_>>();
+        l3d_io::project::write(&objects, self.scene.last_id(), &self.file, &format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")))
     }
 
     fn open(&mut self, imported: Imported) -> Result<Vec<String>, String> {

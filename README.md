@@ -45,6 +45,12 @@ draws straight onto a window surface of its own.
   other attributes, classes, variants and animation come back; links to a renamed or moved prim follow it, and an
   object keeps its own transform steps unless it was moved. `openusd` is MIT except for one file of schema data under
   the TOST licence, whose notice (`third-party/NOTICE.txt` in the crate) a release has to ship.
+- `l3d-io` also reads and writes Loki 3D's own project file, `.loki3d` (`Session::open_project`,
+  `Session::save_project`): a zip package holding `document.json` (the objects with their ids, names, parents and
+  transforms, and a format version), each mesh as a small binary file, and the glTF or USD file the document was
+  opened from, so what the scene doesn't model yet still goes back out when it is saved as glTF or USD again. Objects
+  keep their ids, and the ids of deleted objects aren't handed out again after a reopen. A file from a newer version is
+  refused with the reason; a damaged part (a mesh, a parent, a transform) is left out with a warning and the rest opens.
 - The other crates are empty stubs that name the phase of the plan that fills them.
 
 - `scripts/interop.sh` opens files Loki 3D wrote in other programs: USD in Pixar's own USD library, the one usdview

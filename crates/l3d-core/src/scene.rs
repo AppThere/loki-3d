@@ -41,6 +41,8 @@ pub enum SceneError {
     NoSuchObject(Id),
     /// Parenting would make an object its own ancestor.
     Cycle { child: Id, parent: Id },
+    /// Another object already has this id.
+    IdTaken(Id),
 }
 
 impl std::fmt::Display for SceneError {
@@ -50,6 +52,7 @@ impl std::fmt::Display for SceneError {
             Self::Cycle { child, parent } => {
                 write!(f, "object {} can't be parented to {}, which is already one of its children", child.get(), parent.get())
             }
+            Self::IdTaken(id) => write!(f, "there is already an object {}", id.get()),
         }
     }
 }
@@ -90,6 +93,28 @@ impl Scene {
         id
     }
 
+    /// Adds an object at the top of the scene under an id it had before, as a file read back names it. The id must
+    /// be free; no id up to it is handed out afterwards.
+    pub fn add_with_id(&mut self, id: Id, name: impl Into<String>, kind: ObjectKind, transform: Transform) -> Result<(), SceneError> {
+        if self.get(id).is_some() {
+            return Err(SceneError::IdTaken(id));
+        }
+        self.ids.reserve(id);
+        self.objects.push(Object { id, name: name.into(), kind, transform, parent: None });
+        Ok(())
+    }
+
+    /// The highest id this scene has handed out, or 0 for none: a file keeps it, so that ids of deleted objects aren't
+    /// handed out again after the file is read back.
+    pub fn last_id(&self) -> u64 {
+        self.ids.last()
+    }
+
+    /// Makes sure no id up to `id` is handed out, after a file that had handed out ids up to it is read back.
+    pub fn reserve_id(&mut self, id: Id) {
+        self.ids.reserve(id);
+    }
+
     /// Parents `child` to `parent`, or moves it to the top of the scene with `None`. The child keeps its local
     /// transform, so it moves with its new parent.
     pub fn set_parent(&mut self, child: Id, parent: Option<Id>) -> Result<(), SceneError> {
@@ -125,7 +150,7 @@ impl Scene {
     /// Makes sure this scene hands out no id that `other` has handed out, when an older copy of a document takes the
     /// place of a newer one (an undo), so that an id still never names two things.
     pub fn reserve_ids_of(&mut self, other: &Scene) {
-        self.ids.reserve(Id(other.ids.next));
+        self.ids.reserve(Id(other.ids.last()));
     }
 
     /// Removes an object. Its children move up to its parent and keep their local transforms.
