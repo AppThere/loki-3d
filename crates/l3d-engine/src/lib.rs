@@ -18,8 +18,9 @@
 //! * `viewport.stats`: frames drawn, the last frame's time, triangles, the GPU, the last error and the last pen reading.
 //! * `viewport.camera`: the camera's target, distance, yaw and pitch (degrees) and eye.
 //!
-//! [`Session::open_gltf`] and [`Session::save_gltf`] read and write glTF; they take bytes, because the commands that
-//! name files wait for the automation roots (phase 1).
+//! [`Session::open_gltf`] and [`Session::save_gltf`] read and write glTF, and [`Session::open_usd`] and
+//! [`Session::save_usd`] USD; they take bytes, because the commands that name files wait for the automation roots
+//! (phase 1).
 //!
 //! Only the start of the scene, the modes and the 3D view exist so far. Undo, selection and the tools come in phase 1
 //! of the plan.
@@ -28,7 +29,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use l3d_core::{Id, ObjectKind, Scene, Transform};
-use l3d_io::{Carried, Content, ExportObject, Source};
+pub use l3d_io::usd::Format as UsdFormat;
+use l3d_io::{Carried, ExportObject, Imported, Source};
 use l3d_mesh::TriMesh;
 use l3d_render::{MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
@@ -106,7 +108,16 @@ impl Session {
     /// Opens a glTF or GLB file that names no other file in place of the document, and answers what the reader left
     /// out or repaired. The views keep their cameras and draw the new scene.
     pub fn open_gltf(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
-        let imported = l3d_io::gltf::read(bytes)?;
+        self.open(l3d_io::gltf::read(bytes)?)
+    }
+
+    /// Opens a `.usda`, `.usdc` or `.usdz` file in place of the document, and answers what the reader left out. Only
+    /// the file itself is read: the other files it refers to aren't, and the warnings say so.
+    pub fn open_usd(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
+        self.open(l3d_io::usd::read(bytes)?)
+    }
+
+    fn open(&mut self, imported: Imported) -> Result<Vec<String>, String> {
         let mut scene = Scene::new();
         let mut meshes = HashMap::new();
         let mut sources = HashMap::new();
@@ -131,7 +142,19 @@ impl Session {
     /// The document as a GLB file, and what couldn't be written, in words a person can read. Objects opened from a
     /// file keep what the scene doesn't hold yet; meshes made here are written with their normals.
     pub fn save_gltf(&self) -> Result<(Vec<u8>, Vec<String>), String> {
-        // Parents before children: down from each top-level object, in the order the scene lists them.
+        l3d_io::gltf::write(&self.file, &self.export_objects())
+    }
+
+    /// The document as USD in the given form, and what couldn't be written. Objects opened from a USD file keep
+    /// everything the file had on them and under them (materials, other attributes, animation) unless they were moved,
+    /// in which case their transform is written anew; meshes made here are written as triangle meshes.
+    pub fn save_usd(&self, format: UsdFormat) -> Result<(Vec<u8>, Vec<String>), String> {
+        l3d_io::usd::write(&self.file, &self.export_objects(), format)
+    }
+
+    /// The scene's objects for a writer, parents before children: down from each top-level object, in the order the
+    /// scene lists them.
+    fn export_objects(&self) -> Vec<ExportObject<'_>> {
         let objects = self.scene.objects();
         let mut order: Vec<usize> = Vec::with_capacity(objects.len());
         let mut stack: Vec<usize> = (0..objects.len()).rev().filter(|&i| objects[i].parent.is_none()).collect();
@@ -141,19 +164,19 @@ impl Session {
             stack.extend((0..objects.len()).rev().filter(|&c| objects[c].parent == Some(id)));
         }
         let at: HashMap<Id, usize> = order.iter().enumerate().map(|(k, &i)| (objects[i].id, k)).collect();
-        let out: Vec<ExportObject<'_>> = order
+        order
             .iter()
             .map(|&i| {
                 let o = &objects[i];
-                let content = match (self.sources.get(&o.id), self.meshes.get(&o.id)) {
-                    (Some(source), _) => Content::Source(*source),
-                    (None, Some(mesh)) => Content::Mesh(mesh),
-                    (None, None) => Content::Empty,
-                };
-                ExportObject { name: &o.name, parent: o.parent.and_then(|p| at.get(&p).copied()), transform: o.transform, content }
+                ExportObject {
+                    name: &o.name,
+                    parent: o.parent.and_then(|p| at.get(&p).copied()),
+                    transform: o.transform,
+                    source: self.sources.get(&o.id).copied(),
+                    mesh: self.meshes.get(&o.id).map(|m| &**m),
+                }
             })
-            .collect();
-        l3d_io::gltf::write(&self.file, &out)
+            .collect()
     }
 
     /// Hands the views the scene as it stands now.

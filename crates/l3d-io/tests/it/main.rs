@@ -1,4 +1,6 @@
-//! glTF round trips, with the rigged file built here in code.
+//! Round trips through glTF and USD, with every file built here in code.
+
+mod usd;
 
 use craft_mesh::{Corner, Limits, Mesh, NONE, Node, Part, Scene, Skin};
 use glam::{Quat, Vec3};
@@ -6,7 +8,7 @@ use l3d_core::Transform;
 use l3d_mesh::TriMesh;
 
 use l3d_io::gltf::{read, write};
-use l3d_io::{Content, ExportObject, Imported};
+use l3d_io::{ExportObject, Imported};
 
 const EPS: f64 = 1e-5;
 
@@ -43,7 +45,7 @@ fn as_read(imported: &Imported) -> Vec<ExportObject<'_>> {
     imported
         .objects
         .iter()
-        .map(|o| ExportObject { name: &o.name, parent: o.parent, transform: o.transform, content: Content::Source(o.source) })
+        .map(|o| ExportObject { name: &o.name, parent: o.parent, transform: o.transform, source: Some(o.source), mesh: o.mesh.as_ref() })
         .collect()
 }
 
@@ -97,7 +99,7 @@ fn what_the_scene_changed_is_written_and_the_rest_is_kept() {
     let spine = objects.iter().position(|o| o.name == "Spine").unwrap();
     objects[spine].transform.rotation = Quat::from_rotation_z(0.5);
     let added = TriMesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], normals: vec![Vec3::Z; 3], indices: vec![0, 1, 2] };
-    objects.push(ExportObject { name: "Added", parent: None, transform: Transform::IDENTITY, content: Content::Mesh(&added) });
+    objects.push(ExportObject { name: "Added", parent: None, transform: Transform::IDENTITY, source: None, mesh: Some(&added) });
 
     let (bytes, _) = write(&imported.carried, &objects).unwrap();
     let back = reread(&bytes).unwrap();

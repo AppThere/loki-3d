@@ -7,7 +7,7 @@ use glam::{DMat4, Quat, Vec3};
 use l3d_core::Transform;
 use l3d_mesh::TriMesh;
 
-use crate::{Carried, Content, ExportObject, Imported, ImportedObject, Source};
+use crate::{Carried, ExportObject, File, Imported, ImportedObject, Source};
 
 fn err(e: craft_mesh::Error) -> String {
     format!("the glTF file couldn't be read: {e}")
@@ -39,14 +39,18 @@ pub fn read(bytes: &[u8]) -> Result<Imported, String> {
         });
         stack.extend(node.children.iter().rev().map(|&c| (c, Some(at))));
     }
-    Ok(Imported { objects, carried: Carried { scene }, warnings })
+    Ok(Imported { objects, carried: Carried(File::Gltf(Box::new(scene))), warnings })
 }
 
-/// Writes the objects as a GLB file. Objects from `carried` keep their mesh, materials, skin, morph targets and the
+/// Writes the objects as a GLB file. Objects from a glTF `carried` keep their mesh, materials, skin, morph targets and the
 /// file's extensions and extras; a skin whose joints were deleted is left out, and named in the warnings. craft-mesh
 /// doesn't write animations yet, so a file's animations are not written either, and the warnings say so.
 pub fn write(carried: &Carried, objects: &[ExportObject<'_>]) -> Result<(Vec<u8>, Vec<String>), String> {
-    let source = &carried.scene;
+    let empty = craft_mesh::Scene::default();
+    let source: &craft_mesh::Scene = match &carried.0 {
+        File::Gltf(scene) => scene,
+        _ => &empty,
+    };
     let mut warnings = Vec::new();
     let mut out = craft_mesh::Scene {
         materials: source.materials.clone(),
@@ -63,14 +67,8 @@ pub fn write(carried: &Carried, objects: &[ExportObject<'_>]) -> Result<(Vec<u8>
     let mut meshes: HashMap<usize, usize> = HashMap::new();
     for (i, o) in objects.iter().enumerate() {
         let mut node = Node { name: o.name.to_owned(), transform: matrix(&o.transform), ..Default::default() };
-        match o.content {
-            Content::Empty => {}
-            Content::Mesh(mesh) => {
-                out.meshes.push(craft_mesh_of(o.name, mesh));
-                node.mesh = Some(out.meshes.len() - 1);
-            }
-            Content::Source(Source(n)) => {
-                let original = source.nodes.get(n).ok_or_else(|| format!("{} isn't one of the file's objects", o.name))?;
+        match (o.source.and_then(|Source(n)| source.nodes.get(n).map(|node| (n, node))), o.mesh) {
+            (Some((n, original)), _) => {
                 node.camera = original.camera;
                 node.light = original.light;
                 node.morph_weights = original.morph_weights.clone();
@@ -87,6 +85,11 @@ pub fn write(carried: &Carried, objects: &[ExportObject<'_>]) -> Result<(Vec<u8>
                 }
                 from.insert(n, i);
             }
+            (None, Some(mesh)) => {
+                out.meshes.push(craft_mesh_of(o.name, mesh));
+                node.mesh = Some(out.meshes.len() - 1);
+            }
+            (None, None) => {}
         }
         out.nodes.push(node);
         match o.parent {
@@ -145,27 +148,8 @@ fn tri_mesh(mesh: &craft_mesh::Mesh) -> Option<TriMesh> {
     let u = mesh.unified();
     let positions: Vec<Vec3> = u.positions.iter().map(|p| Vec3::from_array(p.map(|v| v as f32))).collect();
     let indices: Vec<u32> = u.parts.iter().flatten().flatten().copied().collect();
-    if positions.is_empty() || indices.is_empty() {
-        return None;
-    }
-    let normals = if u.normals.len() == positions.len() {
-        u.normals.iter().map(|n| Vec3::from_array(n.map(|v| v as f32)).try_normalize().unwrap_or(Vec3::Y)).collect()
-    } else {
-        let mut sum = vec![Vec3::ZERO; positions.len()];
-        for t in indices.as_chunks::<3>().0 {
-            let [a, b, c] = t.map(|i| i as usize);
-            if let (Some(pa), Some(pb), Some(pc)) = (positions.get(a), positions.get(b), positions.get(c)) {
-                let n = (*pb - *pa).cross(*pc - *pa);
-                for v in [a, b, c] {
-                    if let Some(s) = sum.get_mut(v) {
-                        *s += n;
-                    }
-                }
-            }
-        }
-        sum.into_iter().map(|n| n.try_normalize().unwrap_or(Vec3::Y)).collect()
-    };
-    Some(TriMesh { positions, normals, indices })
+    let normals = (!u.normals.is_empty()).then(|| u.normals.iter().map(|n| Vec3::from_array(n.map(|v| v as f32))).collect());
+    crate::tri_mesh(positions, normals, indices)
 }
 
 /// A mesh made in Loki 3D as craft-mesh writes it: one part of triangles, a normal per vertex.

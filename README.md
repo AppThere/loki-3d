@@ -36,9 +36,16 @@ a window surface of its own.
   deleted is left out, with a warning. Animations are read but not written yet, because `craft-mesh` doesn't write
   them; that needs a change in craft-libs. There is no command or button for files yet: those wait for the
   automation folders in phase 1.
+- `l3d-io` also reads and writes USD (`.usda`, `.usdc` and `.usdz`) through the `openusd` crate, pure Rust
+  (`Session::open_usd`, `Session::save_usd`). Only the file itself is read: references, payloads and sublayers that
+  name other files aren't followed, and the warnings say so. A Z-up file or one in centimetres stands up in metres,
+  and goes back out the way it came. A write starts from the file that was read, so materials and their bindings,
+  other attributes, classes, variants and animation come back; links to a renamed or moved prim follow it, and an
+  object keeps its own transform steps unless it was moved. `openusd` is MIT except for one file of schema data under
+  the TOST licence, whose notice (`third-party/NOTICE.txt` in the crate) a release has to ship.
 - The other crates are empty stubs that name the phase of the plan that fills them.
 
-Still to come in phase 0: the USD round trip, and checking the files in Godot and usdview.
+Still to come in phase 0: checking the files in Godot and usdview, in CI.
 
 ## Layout
 
