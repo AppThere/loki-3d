@@ -7,5 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[dependencies]
+craft-mesh.workspace = true
+glam.workspace = true
+l3d-core.workspace = true
+l3d-mesh.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
 [lints]
 workspace = true

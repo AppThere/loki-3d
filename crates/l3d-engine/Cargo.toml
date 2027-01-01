@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 l3d-core.workspace = true
+l3d-io.workspace = true
 l3d-mesh.workspace = true
 l3d-modifiers.workspace = true
 l3d-render.workspace = true

@@ -1,6 +1,7 @@
 use serde_json::json;
 
 use super::*;
+use l3d_core::{Quat, Vec3};
 
 #[test]
 fn an_added_object_is_listed_and_can_be_deleted() {
@@ -200,4 +201,46 @@ mod views {
         s.call("viewport.detach", &json!({"viewport": view})).unwrap();
         assert!(viewport::present(view).is_err(), "a closed view can't present");
     }
+}
+
+#[test]
+fn a_document_saved_as_gltf_opens_with_its_objects_placed_and_parented() {
+    let mut s = Session::new();
+    let pivot = s.add_empty(Some("Pivot"));
+    let cube = s.add_mesh("Cube".into(), l3d_modifiers::smooth_cube(2.0, 1).unwrap());
+    // Tip is added after the cube but holds it, so a file that kept the scene's order would list a child first.
+    let moved = Transform { translation: Vec3::new(1.0, 2.0, 3.0), rotation: Quat::from_rotation_y(0.7), scale: Vec3::splat(0.5) };
+    let tip = s.scene.add("Tip", ObjectKind::Empty, moved);
+    s.scene.set_parent(tip, Some(pivot)).unwrap();
+    s.scene.set_parent(cube, Some(tip)).unwrap();
+    let world = s.scene.world_matrix(cube).unwrap();
+    let triangles = s.meshes[&cube].triangle_count();
+
+    let (bytes, warnings) = s.save_gltf().unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let mut opened = Session::new();
+    opened.open_gltf(&bytes).unwrap();
+    let by_name = |n: &str| opened.scene.objects().iter().find(|o| o.name == n).unwrap().clone();
+    assert_eq!(by_name("Cube").parent, Some(by_name("Tip").id));
+    assert_eq!(by_name("Tip").parent, Some(by_name("Pivot").id));
+    let back = opened.scene.world_matrix(by_name("Cube").id).unwrap();
+    assert!(back.abs_diff_eq(world, 1e-5), "the cube moved: {back} against {world}");
+    assert_eq!(opened.meshes[&by_name("Cube").id].triangle_count(), triangles);
+
+    // Saved again, a deleted object is gone and the rest keep their places.
+    let tip = by_name("Tip").id;
+    opened.execute("object.delete", &json!({"id": tip.get()})).unwrap();
+    let (again, _) = opened.save_gltf().unwrap();
+    let mut reopened = Session::new();
+    reopened.open_gltf(&again).unwrap();
+    let names: Vec<_> = reopened.scene.objects().iter().map(|o| o.name.clone()).collect();
+    assert!(!names.contains(&"Tip".to_owned()) && names.contains(&"Cube".to_owned()), "{names:?}");
+}
+
+#[test]
+fn a_file_that_is_not_gltf_leaves_the_document_as_it_was() {
+    let mut s = Session::new();
+    s.add_empty(Some("Kept"));
+    assert!(s.open_gltf(b"not a model").is_err());
+    assert_eq!(s.scene.objects().len(), 1);
 }

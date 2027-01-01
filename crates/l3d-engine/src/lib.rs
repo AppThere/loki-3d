@@ -18,6 +18,9 @@
 //! * `viewport.stats`: frames drawn, the last frame's time, triangles, the GPU, the last error and the last pen reading.
 //! * `viewport.camera`: the camera's target, distance, yaw and pitch (degrees) and eye.
 //!
+//! [`Session::open_gltf`] and [`Session::save_gltf`] read and write glTF; they take bytes, because the commands that
+//! name files wait for the automation roots (phase 1).
+//!
 //! Only the start of the scene, the modes and the 3D view exist so far. Undo, selection and the tools come in phase 1
 //! of the plan.
 
@@ -25,6 +28,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use l3d_core::{Id, ObjectKind, Scene, Transform};
+use l3d_io::{Carried, Content, ExportObject, Source};
 use l3d_mesh::TriMesh;
 use l3d_render::{MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
@@ -71,6 +75,10 @@ pub struct Session {
     mode: Mode,
     /// The geometry of each mesh object.
     meshes: HashMap<Id, Arc<TriMesh>>,
+    /// The file the document was opened from, for what the scene doesn't hold yet (materials, skins, morph targets).
+    file: Carried,
+    /// Which of that file's objects each scene object came from.
+    sources: HashMap<Id, Source>,
     /// The open 3D views, the one attached last first in line for the `view.*` commands.
     views: Vec<Arc<ViewportShared>>,
 }
@@ -92,7 +100,68 @@ impl Default for Session {
 impl Session {
     /// A session with an empty scene, in object mode.
     pub fn new() -> Self {
-        Self { scene: Scene::new(), mode: Mode::Object, meshes: HashMap::new(), views: Vec::new() }
+        Self { scene: Scene::new(), mode: Mode::Object, meshes: HashMap::new(), file: Carried::default(), sources: HashMap::new(), views: Vec::new() }
+    }
+
+    /// Opens a glTF or GLB file that names no other file in place of the document, and answers what the reader left
+    /// out or repaired. The views keep their cameras and draw the new scene.
+    pub fn open_gltf(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
+        let imported = l3d_io::gltf::read(bytes)?;
+        let mut scene = Scene::new();
+        let mut meshes = HashMap::new();
+        let mut sources = HashMap::new();
+        let mut ids: Vec<Id> = Vec::with_capacity(imported.objects.len());
+        for o in imported.objects {
+            let kind = if o.mesh.is_some() { ObjectKind::Mesh } else { ObjectKind::Empty };
+            let id = scene.add(o.name, kind, o.transform);
+            if let Some(parent) = o.parent.and_then(|p| ids.get(p).copied()) {
+                scene.set_parent(id, Some(parent)).map_err(|e| e.to_string())?;
+            }
+            if let Some(mesh) = o.mesh {
+                meshes.insert(id, Arc::new(mesh));
+            }
+            sources.insert(id, o.source);
+            ids.push(id);
+        }
+        (self.scene, self.meshes, self.sources, self.file) = (scene, meshes, sources, imported.carried);
+        self.refresh_views();
+        Ok(imported.warnings)
+    }
+
+    /// The document as a GLB file, and what couldn't be written, in words a person can read. Objects opened from a
+    /// file keep what the scene doesn't hold yet; meshes made here are written with their normals.
+    pub fn save_gltf(&self) -> Result<(Vec<u8>, Vec<String>), String> {
+        // Parents before children: down from each top-level object, in the order the scene lists them.
+        let objects = self.scene.objects();
+        let mut order: Vec<usize> = Vec::with_capacity(objects.len());
+        let mut stack: Vec<usize> = (0..objects.len()).rev().filter(|&i| objects[i].parent.is_none()).collect();
+        while let Some(i) = stack.pop() {
+            order.push(i);
+            let id = objects[i].id;
+            stack.extend((0..objects.len()).rev().filter(|&c| objects[c].parent == Some(id)));
+        }
+        let at: HashMap<Id, usize> = order.iter().enumerate().map(|(k, &i)| (objects[i].id, k)).collect();
+        let out: Vec<ExportObject<'_>> = order
+            .iter()
+            .map(|&i| {
+                let o = &objects[i];
+                let content = match (self.sources.get(&o.id), self.meshes.get(&o.id)) {
+                    (Some(source), _) => Content::Source(*source),
+                    (None, Some(mesh)) => Content::Mesh(mesh),
+                    (None, None) => Content::Empty,
+                };
+                ExportObject { name: &o.name, parent: o.parent.and_then(|p| at.get(&p).copied()), transform: o.transform, content }
+            })
+            .collect();
+        l3d_io::gltf::write(&self.file, &out)
+    }
+
+    /// Hands the views the scene as it stands now.
+    fn refresh_views(&self) {
+        let scene = Arc::new(self.render_scene());
+        for v in &self.views {
+            v.with(|v| v.set_scene(Arc::clone(&scene)));
+        }
     }
 
     /// The document's scene.
@@ -157,10 +226,7 @@ impl Session {
         (spec.enabled)(self)?;
         let out = (spec.run)(self, params)?;
         if !id.starts_with("view.") {
-            let scene = Arc::new(self.render_scene());
-            for v in &self.views {
-                v.with(|v| v.set_scene(Arc::clone(&scene)));
-            }
+            self.refresh_views();
         }
         Ok(out)
     }
@@ -220,6 +286,7 @@ impl Session {
     fn delete(&mut self, id: Id) -> Result<(), String> {
         self.scene.remove(id).map_err(|e| e.to_string())?;
         self.meshes.remove(&id);
+        self.sources.remove(&id);
         Ok(())
     }
 }
