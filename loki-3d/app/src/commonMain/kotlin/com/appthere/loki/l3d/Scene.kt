@@ -8,6 +8,7 @@ import com.appthere.loki.kit.oneCallAtATime
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -22,8 +23,21 @@ const val APP_NAME = "Loki 3D"
 /** The engine library the FFI crate builds (`libl3d_ffi.so`, `.dylib`, `l3d_ffi.dll`); null when it is missing. */
 fun openEngine(): NativeSession? = runCatching { nativeSession("l3d_ffi").oneCallAtATime() }.getOrNull()
 
-/** One object of the scene, as `scene.objects` lists it; [triangles] for a mesh. */
-data class SceneObject(val id: Long, val name: String, val kind: String, val parent: Long?, val triangles: Long? = null, val selected: Boolean = false)
+/**
+ * One object of the scene, as `scene.objects` lists it; [triangles] for a mesh. Its place relative to its parent:
+ * [translation], [rotation] in degrees about X, then Y, then Z, and [scale], each three numbers.
+ */
+data class SceneObject(
+    val id: Long,
+    val name: String,
+    val kind: String,
+    val parent: Long?,
+    val triangles: Long? = null,
+    val selected: Boolean = false,
+    val translation: List<Double> = listOf(0.0, 0.0, 0.0),
+    val rotation: List<Double> = listOf(0.0, 0.0, 0.0),
+    val scale: List<Double> = listOf(1.0, 1.0, 1.0),
+)
 
 /** What `viewport.stats` says about a 3D view. */
 data class ViewStats(
@@ -46,12 +60,19 @@ data class ViewStats(
     val fps: Double = 0.0,
 )
 
-/** What the window shows of the engine: the scene's objects, the mode, and the commands that can't run now. */
+/**
+ * What the window shows of the engine: the scene's objects, the mode, and the commands that can't run now.
+ * [active] is the object picked last, whose properties show; [undo] lists the steps undo would take back, the
+ * next one last, and [redo] the steps redo would make again, the next one last.
+ */
 data class SceneState(
     val version: String = "",
     val mode: String = "object",
     val objects: List<SceneObject> = emptyList(),
     val disabled: Map<String, String> = emptyMap(),
+    val active: Long? = null,
+    val undo: List<String> = emptyList(),
+    val redo: List<String> = emptyList(),
 )
 
 /** The engine calls the window makes. Calls block: run them off the UI thread, one at a time. */
@@ -62,14 +83,20 @@ class SceneClient(transport: EngineTransport) : EngineClient(transport) {
         val objects = (call("scene.objects") as? JsonArray).orEmpty().mapNotNull { o ->
             val obj = o as? JsonObject ?: return@mapNotNull null
             val id = obj["id"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            val t = obj["transform"] as? JsonObject
             SceneObject(
                 id, obj["name"].text(), obj["kind"].text(), obj["parent"]?.jsonPrimitive?.longOrNull, obj["triangles"]?.jsonPrimitive?.longOrNull,
                 obj["selected"]?.jsonPrimitive?.booleanOrNull ?: false,
+                translation = t?.get("translation").vec3(0.0),
+                rotation = t?.get("rotation").vec3(0.0),
+                scale = t?.get("scale").vec3(1.0),
             )
         }
         val disabled = (commandState() as? JsonObject)?.get("disabled")?.let { it as? JsonObject }.orEmpty()
             .mapValues { it.value.text() }
-        return SceneState(version, mode, objects, disabled)
+        val active = (call("session.selection") as? JsonObject)?.get("active")?.let { it as? JsonPrimitive }?.longOrNull
+        val history = call("session.history") as? JsonObject
+        return SceneState(version, mode, objects, disabled, active, history?.get("undo").texts(), history?.get("redo").texts())
     }
 
     /** Opens a 3D view [width] × [height] pixels at [scale] pixels a point, in the theme's [style]; answers its id. */
@@ -110,8 +137,16 @@ class SceneClient(transport: EngineTransport) : EngineClient(transport) {
     }
 }
 
-private fun JsonElement?.long(): Long = (this as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull ?: 0
+private fun JsonElement?.long(): Long = (this as? JsonPrimitive)?.longOrNull ?: 0
 
-private fun JsonElement?.double(): Double = (this as? kotlinx.serialization.json.JsonPrimitive)?.doubleOrNull ?: 0.0
+private fun JsonElement?.double(): Double = (this as? JsonPrimitive)?.doubleOrNull ?: 0.0
 
-private fun JsonElement?.text(): String = (this as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: ""
+/** Three numbers, or [fill] three times when the engine gave something else. */
+private fun JsonElement?.vec3(fill: Double): List<Double> {
+    val v = (this as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull }
+    return if (v != null && v.size == 3 && v.all { it != null && it.isFinite() }) v.map { it ?: fill } else listOf(fill, fill, fill)
+}
+
+private fun JsonElement?.texts(): List<String> = (this as? JsonArray).orEmpty().map { it.text() }
+
+private fun JsonElement?.text(): String = (this as? JsonPrimitive)?.contentOrNull ?: ""

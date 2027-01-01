@@ -143,7 +143,7 @@ fun SceneView(
         }
     }
 
-    val description = tr("3D view. Drag to orbit, scroll to zoom; arrow keys orbit, plus and minus zoom, Home frames everything.")
+    val description = tr("3D view. Drag to orbit, scroll to zoom; arrow keys orbit, plus and minus zoom, Home frames everything, Delete deletes the selection.")
     Box(
         modifier
             .fillMaxSize()
@@ -162,6 +162,7 @@ fun SceneView(
                     Key.Plus, Key.Equals, Key.NumPadAdd -> runCommand("view.zoom", mapOf("factor" to KEY_ZOOM))
                     Key.Minus, Key.NumPadSubtract -> runCommand("view.zoom", mapOf("factor" to 1 / KEY_ZOOM))
                     Key.MoveHome -> runCommand("view.frameAll", emptyMap())
+                    Key.Delete, Key.Backspace -> runCommand("object.delete", emptyMap())
                     else -> return@onKeyEvent false
                 }
                 true
