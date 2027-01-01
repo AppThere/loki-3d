@@ -12,6 +12,7 @@ craft-mesh.workspace = true
 glam.workspace = true
 l3d-core.workspace = true
 l3d-mesh.workspace = true
+openusd.workspace = true
 
 [[test]]
 name = "it"
