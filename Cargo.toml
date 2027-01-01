@@ -1,8 +1,10 @@
 # Loki 3D's engine. The Compose front end and its C ABI crate are a workspace of their own in loki-3d/, because the
-# ABI needs `unsafe`, which this workspace forbids.
+# ABI needs `unsafe`, which this workspace forbids. For the same reason the bindings to native libraries in native/
+# are kept out of it: each is its own package, with its own lints.
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["native"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +17,8 @@ repository = "https://github.com/AppThere/loki-3d"
 l3d-core = { path = "crates/l3d-core" }
 l3d-mesh = { path = "crates/l3d-mesh" }
 l3d-render = { path = "crates/l3d-render" }
+l3d-modifiers = { path = "crates/l3d-modifiers" }
+l3d-opensubdiv = { path = "native/opensubdiv" }
 # The same versions as TextureCraft, so its crates can join this workspace later without a second copy of either.
 glam = "0.30"
 # Pinned: wgpu breaks its API every few months, so Loki 3D, TextureCraft and craft-libs move to a new one together.

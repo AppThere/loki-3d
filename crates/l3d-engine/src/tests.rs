@@ -33,6 +33,17 @@ fn bad_calls_are_errors() {
     assert!(s.call("engine.execute", &json!({"command": "object.addEmpty", "params": [1, 2]})).is_err());
 }
 
+#[test]
+fn a_smooth_cube_takes_its_level_and_refuses_one_past_the_limit() {
+    let mut s = Session::new();
+    let add = |s: &mut Session, level: u64| s.call("engine.execute", &json!({"command": "object.addSmoothCube", "params": {"level": level}}));
+    let coarse = add(&mut s, 1).unwrap();
+    let fine = add(&mut s, 3).unwrap();
+    assert!(fine["triangles"].as_u64() > coarse["triangles"].as_u64());
+    assert!(add(&mut s, 7).is_err());
+    assert_eq!(s.call("scene.objects", &json!({})).unwrap().as_array().map(Vec::len), Some(2));
+}
+
 mod views {
     use serde_json::{Value, json};
 

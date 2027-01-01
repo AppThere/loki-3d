@@ -1,0 +1,33 @@
+# OpenSubdiv's CPU refiner (vendor/, unmodified) and the thin C binding over it (src/capi.cpp), built with the cc crate
+# for every target the engine builds for. It sits outside the engine workspace because calling C needs `unsafe`, which
+# that workspace forbids; lib.rs is the one place it is used, and what it exports is safe.
+[package]
+name = "l3d-opensubdiv"
+description = "Loki 3D's binding to Pixar's OpenSubdiv CPU refiner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+# The binding is Loki 3D's; the vendored OpenSubdiv source under vendor/ is under Pixar's licence (vendor/LICENSE.txt).
+license = "(MIT OR Apache-2.0) AND LicenseRef-TOST-1.0"
+publish = false
+build = "build.rs"
+links = "l3d_opensubdiv"
+
+[build-dependencies]
+cc = "1"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+todo = "deny"
+unreachable = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
