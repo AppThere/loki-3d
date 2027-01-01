@@ -122,4 +122,3 @@ fn a_file_that_is_not_gltf_is_refused() {
     assert!(read(b"not a model").is_err());
     assert!(read(&rigged().unwrap()[..40]).is_err());
 }
-
