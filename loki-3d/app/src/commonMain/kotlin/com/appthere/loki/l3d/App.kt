@@ -48,10 +48,13 @@ import com.composables.icons.lucide.Hand
 import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Maximize
+import com.composables.icons.lucide.Move
 import com.composables.icons.lucide.MousePointer2
 import com.composables.icons.lucide.PenLine
 import com.composables.icons.lucide.PersonStanding
 import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.Rotate3d
+import com.composables.icons.lucide.Scaling
 import com.composables.icons.lucide.Shapes
 import com.composables.icons.lucide.Trash2
 import kotlin.math.roundToInt
@@ -62,6 +65,14 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+
+/** The view's tools, each `view.tool` with its name: with move, turn or scale, the selection shows handles to drag. */
+private val TOOLS = listOf(
+    Triple("select", "Select", Lucide.MousePointer2),
+    Triple("move", "Move", Lucide.Move),
+    Triple("rotate", "Turn", Lucide.Rotate3d),
+    Triple("scale", "Scale", Lucide.Scaling),
+)
 
 /** The five modes, each a `mode.*` command in the engine. Only Object mode is built; the engine says why the rest are off. */
 private val MODES = listOf(
@@ -173,7 +184,19 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                 }
             }
         },
-        optionsBar = {},
+        optionsBar = {
+            Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                for ((name, label, icon) in TOOLS) {
+                    IconToggleButton(
+                        checked = stats.tool == name,
+                        onCheckedChange = { run("view.tool", mapOf("tool" to name)) },
+                        enabled = client != null && "view.tool" !in state.disabled,
+                    ) {
+                        Icon(icon, contentDescription = tr(label), modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        },
         tools = { vertical ->
             ToolRail(MODES.map { RailTool(it.id, tr(it.label), it.shortcut, it.icon) }, "mode.${state.mode}", vertical, onPick = { tool ->
                 val reason = state.disabled[tool.id]

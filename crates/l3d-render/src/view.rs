@@ -8,7 +8,7 @@ use glam::Vec3;
 use l3d_mesh::TriMesh;
 use wgpu::util::DeviceExt;
 
-use crate::{Gpu, Image, OrbitCamera, Overlay, RenderScene, Rgb, Style, ViewSurface};
+use crate::{Gizmo, Gpu, Handle, Image, OrbitCamera, Overlay, RenderScene, Rgb, Screen, Style, Tool, ViewSurface};
 
 pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -311,7 +311,10 @@ impl ViewRenderer {
                 usage: wgpu::BufferUsages::VERTEX,
             })
         });
-        let flat = overlay_triangles(overlay, style);
+        let mut flat = overlay_triangles(overlay, style);
+        if let Some(gizmo) = &overlay.gizmo {
+            flat.extend(gizmo_triangles(gizmo, &Screen { camera, width, height, scale: overlay.scale }, style));
+        }
         let overlay_buffer = (!flat.is_empty()).then(|| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("overlay"),
@@ -632,6 +635,54 @@ fn overlay_triangles(overlay: &Overlay<'_>, style: &Style) -> Vec<OverlayVertex>
             let lean = glam::Vec2::new(tx.to_radians().tan(), ty.to_radians().tan()).clamp_length_max(4.0);
             let at = glam::Vec2::new(p.x, p.y);
             quad(at, at + lean * 12.0 * scale, 0.6 * scale, 0.6 * scale, mark);
+        }
+    }
+    out
+}
+
+/// The handles as triangles on screen: each axis in its own colour and the one being dragged in the selection colour,
+/// with an arrowhead on the move handles and a square on the scale handles, so they read by shape as well as colour.
+fn gizmo_triangles(gizmo: &Gizmo, screen: &Screen<'_>, style: &Style) -> Vec<OverlayVertex> {
+    let mut out = Vec::new();
+    let scale = if screen.scale.is_finite() && screen.scale > 0.0 { screen.scale } else { 1.0 };
+    let mut tri = |points: [glam::Vec2; 3], color: [f32; 4]| {
+        out.extend(points.map(|p| OverlayVertex { position: p.to_array(), color }));
+    };
+    for (handle, points) in gizmo.shapes(screen) {
+        let hot = gizmo.hot == Some(handle);
+        let color = match (hot, handle) {
+            (true, _) => rgba(style.selected, 1.0),
+            (false, Handle::Axis(0)) => rgba(style.axis_x, 1.0),
+            (false, Handle::Axis(1)) => rgba(style.axis_y, 1.0),
+            (false, Handle::Axis(_)) => rgba(style.axis_z, 1.0),
+            (false, Handle::Centre) => rgba(style.empty, 1.0),
+        };
+        let half = if hot { 2.5 } else { 1.5 } * scale;
+        for pair in points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let dir = (b - a).normalize_or_zero();
+            if dir == glam::Vec2::ZERO {
+                continue;
+            }
+            let n = glam::Vec2::new(-dir.y, dir.x) * half;
+            tri([a + n, a - n, b + n], color);
+            tri([b + n, a - n, b - n], color);
+        }
+        let (Handle::Axis(_), &[start, end]) = (handle, &points[..]) else { continue };
+        let dir = (end - start).normalize_or_zero();
+        let n = glam::Vec2::new(-dir.y, dir.x);
+        match gizmo.tool {
+            Tool::Move => {
+                let (length, width) = (14.0 * scale, 6.0 * scale);
+                tri([end + dir * length, end + n * width, end - n * width], color);
+            }
+            Tool::Scale => {
+                let h = 5.0 * scale;
+                let corners = [end + (dir + n) * h, end + (dir - n) * h, end + (-dir + n) * h, end + (-dir - n) * h];
+                tri([corners[0], corners[1], corners[2]], color);
+                tri([corners[2], corners[1], corners[3]], color);
+            }
+            Tool::Select | Tool::Rotate => {}
         }
     }
     out

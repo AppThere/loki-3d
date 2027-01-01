@@ -9,14 +9,14 @@ use crate::{OrbitCamera, RenderScene};
 /// A ray through the world: points `origin + t * direction` for `t` from 0 up, `direction` one unit long.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Ray {
-    origin: Vec3,
-    direction: Vec3,
+    pub(crate) origin: Vec3,
+    pub(crate) direction: Vec3,
 }
 
 impl Ray {
     /// The ray from the camera through pixel `x`, `y` of a view `width` by `height` pixels (from its top left
     /// corner), starting on the camera's near plane. `None` for a view with no area.
-    fn through(camera: &OrbitCamera, width: u32, height: u32, x: f32, y: f32) -> Option<Self> {
+    pub(crate) fn through(camera: &OrbitCamera, width: u32, height: u32, x: f32, y: f32) -> Option<Self> {
         if width == 0 || height == 0 {
             return None;
         }
@@ -44,11 +44,7 @@ impl RenderScene {
                 best = Some((t, m.id));
             }
         }
-        let view_projection = camera.view_projection(width as f32 / height as f32);
-        let to_screen = |p: Vec3| -> Option<Vec2> {
-            let clip = view_projection * p.extend(1.0);
-            (clip.w > 0.0).then(|| Vec2::new((clip.x / clip.w + 1.0) / 2.0 * width as f32, (1.0 - clip.y / clip.w) / 2.0 * height as f32))
-        };
+        let to_screen = screen_projection(camera, width, height);
         let point = Vec2::new(x, y);
         let mut nearest_empty: Option<(f32, f32, u64)> = None;
         for e in &self.empties {
@@ -141,8 +137,18 @@ fn hit_triangle(origin: Vec3, direction: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Opt
     (t >= 0.0).then_some(t)
 }
 
+/// World space to the view's pixels, from its top left corner; `None` for a point behind the camera.
+pub(crate) fn screen_projection(camera: &OrbitCamera, width: u32, height: u32) -> impl Fn(Vec3) -> Option<Vec2> {
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    let view_projection = camera.view_projection(w / h);
+    move |p: Vec3| {
+        let clip = view_projection * p.extend(1.0);
+        (clip.w > 0.0).then(|| Vec2::new((clip.x / clip.w + 1.0) / 2.0 * w, (1.0 - clip.y / clip.w) / 2.0 * h))
+    }
+}
+
 /// The distance from `p` to the segment from `a` to `b`.
-fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+pub(crate) fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let ab = b - a;
     let along = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
     p.distance(a + ab * along)

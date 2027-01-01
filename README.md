@@ -25,7 +25,11 @@ draws straight onto a window surface of its own.
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;
   `view.pick` does the same for a point given by number. Selected meshes are tinted and their bounds outlined, and
-  the outliner shows the same selection.
+  the outliner shows the same selection. With the move, turn or scale tool (`view.tool`, and the buttons over the
+  view), the active object shows handles: arrows along the world's axes, rings around them, or lines with square ends
+  along its own axes and a square in the middle for scaling evenly. Dragging a handle, by mouse, finger or pen, moves,
+  turns or scales the selection as you go, and letting go makes it one `object.move`, `object.rotate` or
+  `object.scale` undo step. A drag that misses the handles still moves the camera.
 - The window (`loki-3d/`) shows the view with the mode rail, an outliner and a status bar that gives the frame time,
   the triangles drawn and the pen's last reading. Arrow keys orbit, plus and minus zoom, and Home frames everything.
   On Android the view is a `SurfaceView` the engine draws on, and its touch, pen, hover and wheel events go to the

@@ -33,6 +33,8 @@ data class ViewStats(
     val gpu: String = "",
     val error: String = "",
     val penTest: Boolean = false,
+    /** What a drag in the view does: `select`, or `move`, `rotate` or `scale` with the selection's handles. */
+    val tool: String = "select",
     val penSeen: Boolean = false,
     val pressure: Double = 0.0,
     val tiltX: Double = 0.0,
@@ -95,6 +97,7 @@ class SceneClient(transport: EngineTransport) : EngineClient(transport) {
             gpu = o["gpu"].text(),
             error = o["error"].text(),
             penTest = o["pen_test"]?.jsonPrimitive?.booleanOrNull ?: false,
+            tool = o["tool"]?.jsonPrimitive?.contentOrNull ?: "select",
             penSeen = pen?.get("seen")?.jsonPrimitive?.booleanOrNull ?: false,
             pressure = pen?.get("pressure").double(),
             tiltX = pen?.get("tilt_x").double(),

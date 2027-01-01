@@ -10,6 +10,8 @@
 //! * [`ViewRenderer`] draws one view: [`ViewRenderer::render`] takes a [`RenderScene`], an [`OrbitCamera`], a
 //!   [`Style`] and an [`Overlay`] and answers an [`Image`].
 //! * [`RenderScene::pick`] answers which object is under a point of the view, for clicking to select.
+//! * [`Gizmo`] is the set of handles for moving, turning and scaling the selection by dragging, and
+//!   [`RenderScene::edited`] shows a drag on them before the engine makes it.
 
 use std::sync::Arc;
 
@@ -17,12 +19,14 @@ use glam::{Mat4, Vec3};
 use l3d_mesh::TriMesh;
 
 mod camera;
+mod gizmo;
 mod gpu;
 mod pick;
 mod surface;
 mod view;
 
 pub use camera::OrbitCamera;
+pub use gizmo::{Edit, Gizmo, Handle, Screen, Tool};
 pub use gpu::Gpu;
 pub use surface::ViewSurface;
 pub use view::{Frame, ViewRenderer};
@@ -40,6 +44,9 @@ pub struct MeshInstance {
     pub model: Mat4,
     /// Drawn in the style's selection colour, with its bounding box outlined.
     pub selected: bool,
+    /// The world matrix of the selected object this one moves with when the selection is moved, turned or scaled:
+    /// the outermost selected one among itself and its ancestors. `None` when neither it nor any ancestor is selected.
+    pub carrier: Option<Mat4>,
 }
 
 /// An empty, drawn as a small axis cross.
@@ -51,6 +58,9 @@ pub struct EmptyInstance {
     pub model: Mat4,
     /// Drawn in the style's selection colour, with a box around it.
     pub selected: bool,
+    /// The world matrix of the selected object this one moves with when the selection is moved, turned or scaled:
+    /// the outermost selected one among itself and its ancestors. `None` when neither it nor any ancestor is selected.
+    pub carrier: Option<Mat4>,
 }
 
 /// What a view draws: a snapshot of the document, made by the engine whenever the document changes.
@@ -58,6 +68,8 @@ pub struct EmptyInstance {
 pub struct RenderScene {
     pub meshes: Vec<MeshInstance>,
     pub empties: Vec<EmptyInstance>,
+    /// The world matrix of the active object, the one selected last, where the handles sit.
+    pub active: Option<Mat4>,
 }
 
 impl RenderScene {
@@ -92,6 +104,8 @@ pub struct Style {
     pub grid: Rgb,
     /// The X axis line on the ground.
     pub axis_x: Rgb,
+    /// The handles along and around the Y axis.
+    pub axis_y: Rgb,
     /// The Z axis line on the ground.
     pub axis_z: Rgb,
     pub mesh: Rgb,
@@ -110,6 +124,7 @@ impl Default for Style {
             background: [0.13, 0.14, 0.16],
             grid: [0.27, 0.28, 0.31],
             axis_x: [0.78, 0.33, 0.33],
+            axis_y: [0.42, 0.70, 0.35],
             axis_z: [0.33, 0.52, 0.82],
             mesh: [0.72, 0.73, 0.75],
             empty: [0.85, 0.85, 0.85],
@@ -138,6 +153,8 @@ pub struct Overlay<'a> {
     pub strokes: &'a [Vec<StrokePoint>],
     /// Pixels per density-independent pixel, so lines keep their size on dense screens.
     pub scale: f32,
+    /// The handles on the selection, drawn over everything so they can always be taken.
+    pub gizmo: Option<Gizmo>,
 }
 
 /// A rendered frame: opaque RGBA8, `width * height * 4` bytes, rows top to bottom.

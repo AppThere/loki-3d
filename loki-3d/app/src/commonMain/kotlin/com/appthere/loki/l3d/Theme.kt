@@ -56,6 +56,8 @@ class ViewPalette(
     val grid: Color,
     /** The ground's X axis: red, as every 3D tool draws it, and never the only sign of it (it is also a line). */
     val axisX: Color,
+    /** The Y axis's handles: green. */
+    val axisY: Color,
     /** The ground's Z axis: blue. */
     val axisZ: Color,
     val mesh: Color,
@@ -68,7 +70,7 @@ class ViewPalette(
 ) {
     /** As `viewport.style` takes it: each colour `[r, g, b]` from 0 to 1. */
     fun toStyle(): JsonObject = buildJsonObject {
-        for ((name, c) in listOf("background" to background, "grid" to grid, "axis_x" to axisX, "axis_z" to axisZ, "mesh" to mesh, "empty" to empty, "selected" to selected, "stroke" to stroke, "tilt" to tilt)) {
+        for ((name, c) in listOf("background" to background, "grid" to grid, "axis_x" to axisX, "axis_y" to axisY, "axis_z" to axisZ, "mesh" to mesh, "empty" to empty, "selected" to selected, "stroke" to stroke, "tilt" to tilt)) {
             put(name, buildJsonArray { add(c.red); add(c.green); add(c.blue) })
         }
     }
@@ -78,6 +80,7 @@ val LightView = ViewPalette(
     background = Color(0xFFE9ECF0),
     grid = Color(0xFFC6CBD2),
     axisX = Color(0xFFC8453B),
+    axisY = Color(0xFF2F8A3C),
     axisZ = Color(0xFF2E6FB8),
     mesh = Color(0xFFB4BAC3),
     empty = Color(0xFF1F6FC5),
@@ -90,6 +93,7 @@ val DarkView = ViewPalette(
     background = Color(0xFF1A1C20),
     grid = Color(0xFF363940),
     axisX = Color(0xFFE0685E),
+    axisY = Color(0xFF6CC070),
     axisZ = Color(0xFF5E97D8),
     mesh = Color(0xFFA8ADB5),
     empty = Color(0xFF84B0DF),
