@@ -146,6 +146,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-jsonrpc"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=457fd885e4c9a6fd154ac2d5f817cf5df1e2c490#457fd885e4c9a6fd154ac2d5f817cf5df1e2c490"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "craft-mcp"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=457fd885e4c9a6fd154ac2d5f817cf5df1e2c490#457fd885e4c9a6fd154ac2d5f817cf5df1e2c490"
+dependencies = [
+ "craft-jsonrpc",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-mesh"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=457fd885e4c9a6fd154ac2d5f817cf5df1e2c490#457fd885e4c9a6fd154ac2d5f817cf5df1e2c490"
@@ -462,6 +479,7 @@ dependencies = [
 name = "l3d-engine"
 version = "0.1.0"
 dependencies = [
+ "craft-mcp",
  "l3d-core",
  "l3d-io",
  "l3d-mesh",

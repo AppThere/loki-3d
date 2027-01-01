@@ -1,11 +1,16 @@
 [package]
 name = "l3d-automation"
-description = "Loki 3D's headless automation"
+description = "Loki 3D's headless automation: the MCP server over the engine's commands"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+
+[dependencies]
+craft-mcp-server.workspace = true
+l3d-engine.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

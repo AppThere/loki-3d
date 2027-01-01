@@ -8,6 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+craft-mcp.workspace = true
 l3d-core.workspace = true
 l3d-io.workspace = true
 l3d-mesh.workspace = true
