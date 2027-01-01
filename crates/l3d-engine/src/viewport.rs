@@ -13,13 +13,16 @@
 //! * Pen: orbits like a mouse, or draws pressure and tilt test strokes when the pen test is on (`view.penTest`).
 //!
 //! A view draws only when something changed: [`frame`] answers `None` otherwise.
+//!
+//! Where the platform hands over a window surface (Android's `SurfaceView`), [`attach_surface`] gives it to the view,
+//! which then draws straight onto it with [`present`] instead of handing pixels back through [`frame`].
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
-use l3d_render::{Gpu, Image, OrbitCamera, Overlay, RenderScene, StrokePoint, Style, ViewRenderer};
+use l3d_render::{Frame, Gpu, Image, OrbitCamera, Overlay, RenderScene, StrokePoint, Style, ViewRenderer, ViewSurface, wgpu};
 use serde_json::{Value, json};
 
 use crate::input::{self, Device, InputSample, Phase};
@@ -47,6 +50,35 @@ fn lookup(id: u64) -> Result<Arc<ViewportShared>, String> {
 /// Draws view `id` if anything changed since its last frame. `Ok(None)` when nothing did.
 pub fn frame(id: u64) -> Result<Option<Image>, String> {
     lookup(id)?.frame()
+}
+
+/// Draws view `id` onto its window surface if anything changed. `Ok(None)` when the view has no surface (then the
+/// front end uses [`frame`]); `Ok(Some(false))` when nothing changed, or the window took no frame this time.
+pub fn present(id: u64) -> Result<Option<bool>, String> {
+    lookup(id)?.with(ViewState::present)
+}
+
+/// Gives view `id` a window surface, made on [`Gpu::instance`], to draw onto from now on. The surface is dropped, and
+/// the reason answered, when the GPU can't draw on it; the view then goes on handing back frames.
+pub fn attach_surface(id: u64, surface: wgpu::Surface<'static>) -> Result<(), String> {
+    let view = lookup(id)?;
+    let gpu = Gpu::shared().map_err(|e| format!("the 3D view can't draw: {e}"))?;
+    let surface = ViewSurface::new(gpu, surface)?;
+    view.with(|state| {
+        state.surface = Some(surface);
+        state.dirty = true;
+    });
+    Ok(())
+}
+
+/// Takes view `id`'s window surface away, for the platform to drop before it lets the window go. `None` when the view
+/// had none, or is gone (its surface went with it).
+pub fn detach_surface(id: u64) -> Option<ViewSurface> {
+    let view = lookup(id).ok()?;
+    view.with(|state| {
+        state.dirty = true;
+        state.surface.take()
+    })
 }
 
 /// Queues packed input samples (see [`crate::input`]) for view `id`; the next frame applies them.
@@ -139,6 +171,8 @@ pub struct ViewState {
     frame_ms: f32,
     error: Option<String>,
     renderer: Option<ViewRenderer>,
+    /// The window surface the view draws onto, where the platform gave one.
+    surface: Option<ViewSurface>,
 }
 
 impl ViewState {
@@ -161,6 +195,7 @@ impl ViewState {
             frame_ms: 0.0,
             error: None,
             renderer: None,
+            surface: None,
         }
     }
 
@@ -216,7 +251,8 @@ impl ViewState {
     }
 
     fn frame(&mut self) -> Result<Option<Image>, String> {
-        if !self.dirty {
+        // A view with a surface draws with `present`; reading it back too would take its frames away from the window.
+        if !self.dirty || self.surface.is_some() {
             return Ok(None);
         }
         self.dirty = false;
@@ -242,6 +278,37 @@ impl ViewState {
         renderer.render(self.width, self.height, &self.scene, &self.camera, &self.style, &overlay)
     }
 
+    fn present(&mut self) -> Result<Option<bool>, String> {
+        let Some(surface) = self.surface.as_mut() else { return Ok(None) };
+        if !self.dirty {
+            return Ok(Some(false));
+        }
+        // Includes waiting for the window to free a buffer, which with vsync can be up to a display refresh.
+        let started = Instant::now();
+        let renderer = match &mut self.renderer {
+            Some(r) => r,
+            None => self.renderer.insert(ViewRenderer::new(Gpu::shared().map_err(|e| format!("the 3D view can't draw: {e}"))?)),
+        };
+        let overlay = Overlay { strokes: &self.strokes, scale: self.scale };
+        let frame = Frame { width: self.width, height: self.height, scene: &self.scene, camera: &self.camera, style: &self.style, overlay: &overlay };
+        match renderer.present(surface, &frame) {
+            Ok(drew) => {
+                if drew {
+                    self.dirty = false;
+                    self.frames += 1;
+                    self.frame_ms = started.elapsed().as_secs_f32() * 1000.0;
+                    self.error = None;
+                }
+                Ok(Some(drew))
+            }
+            Err(e) => {
+                self.dirty = false;
+                self.error = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
     pub(crate) fn stats(&self) -> Value {
         let gpu = self.renderer.as_ref().map(|r| r.gpu().describe());
         json!({
@@ -252,6 +319,7 @@ impl ViewState {
             "triangles": self.scene.triangle_count(),
             "gpu": gpu,
             "error": self.error,
+            "surface": self.surface.is_some(),
             "pen_test": self.pen_test,
             "strokes": self.strokes.len(),
             "pen": {

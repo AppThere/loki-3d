@@ -176,4 +176,17 @@ mod views {
         assert_eq!(stats["frames"], 2);
         assert!(stats["gpu"].is_string());
     }
+
+    #[test]
+    fn a_view_without_a_window_surface_keeps_handing_back_frames() {
+        let mut s = Session::new();
+        let view = attach(&mut s);
+        assert_eq!(viewport::present(view), Ok(None), "no surface, so the front end is told to read frames back");
+        assert!(viewport::detach_surface(view).is_none());
+        if l3d_render::Gpu::shared().is_ok() {
+            assert!(viewport::frame(view).unwrap().is_some(), "asking to present took nothing from the next frame");
+        }
+        s.call("viewport.detach", &json!({"viewport": view})).unwrap();
+        assert!(viewport::present(view).is_err(), "a closed view can't present");
+    }
 }

@@ -8,7 +8,7 @@ use glam::Vec3;
 use l3d_mesh::TriMesh;
 use wgpu::util::DeviceExt;
 
-use crate::{Gpu, Image, OrbitCamera, Overlay, RenderScene, Rgb, Style};
+use crate::{Gpu, Image, OrbitCamera, Overlay, RenderScene, Rgb, Style, ViewSurface};
 
 pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -58,13 +58,36 @@ struct GpuMesh {
 struct Targets {
     width: u32,
     height: u32,
-    /// Multisampled colour, resolved into `resolved`; `None` when the GPU draws without multisampling.
+    /// Multisampled colour, resolved into the final colour; `None` when the GPU draws without multisampling.
     msaa: Option<wgpu::TextureView>,
+    depth: wgpu::TextureView,
+    /// The colour texture and its readback buffer, when the view reads its pixels back rather than drawing on a
+    /// window surface.
+    offscreen: Option<Offscreen>,
+}
+
+struct Offscreen {
     resolved: wgpu::Texture,
     resolved_view: wgpu::TextureView,
-    depth: wgpu::TextureView,
     readback: wgpu::Buffer,
     padded_row: u32,
+}
+
+/// One frame to draw: the scene from a camera, in a view `width` × `height` pixels, with its overlay.
+#[derive(Clone, Copy)]
+pub struct Frame<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub scene: &'a RenderScene,
+    pub camera: &'a OrbitCamera,
+    pub style: &'a Style,
+    pub overlay: &'a Overlay<'a>,
+}
+
+/// Where a frame's final colour goes.
+enum Target<'a> {
+    Offscreen,
+    Surface(&'a wgpu::TextureView),
 }
 
 /// Draws one view. Made once per view and kept, so pipelines, targets and uploaded meshes are reused between frames.
@@ -216,11 +239,55 @@ impl ViewRenderer {
         style: &Style,
         overlay: &Overlay<'_>,
     ) -> Result<Image, String> {
+        self.check_size(width, height)?;
+        self.ensure_targets(width, height, true);
+        let mut encoder = self.encode(&Frame { width, height, scene, camera, style, overlay }, Target::Offscreen)?;
+        let targets = self.targets.as_ref().ok_or("the view's textures were not made")?;
+        let offscreen = targets.offscreen.as_ref().ok_or("the view's textures were not made")?;
+        encoder.copy_texture_to_buffer(
+            offscreen.resolved.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &offscreen.readback,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(offscreen.padded_row), rows_per_image: Some(height) },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+        let image = read_back(&self.gpu.device, width, height, offscreen)?;
+        if let Some(e) = self.gpu.take_error() {
+            return Err(format!("the GPU refused to draw the view: {e}"));
+        }
+        Ok(image)
+    }
+
+    /// Draws `frame` straight onto `surface`. False when the window took no frame this time (it is hidden or
+    /// changing), so nothing was drawn.
+    pub fn present(&mut self, surface: &mut ViewSurface, frame: &Frame<'_>) -> Result<bool, String> {
+        let (width, height) = (frame.width, frame.height);
+        self.check_size(width, height)?;
+        let Some(texture) = surface.acquire(width, height)? else { return Ok(false) };
+        let view = texture.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(COLOR_FORMAT), ..Default::default() });
+        self.ensure_targets(width, height, false);
+        let encoder = self.encode(frame, Target::Surface(&view))?;
+        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.queue.present(texture);
+        if let Some(e) = self.gpu.take_error() {
+            return Err(format!("the GPU refused to draw the view: {e}"));
+        }
+        Ok(true)
+    }
+
+    fn check_size(&self, width: u32, height: u32) -> Result<(), String> {
         let max = self.gpu.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > max || height > max {
             return Err(format!("a 3D view can't be {width} × {height} pixels (up to {max} each way)"));
         }
-        self.ensure_targets(width, height);
+        Ok(())
+    }
+
+    /// Records one frame's drawing into a new encoder, with its final colour going to `target`.
+    fn encode(&mut self, frame: &Frame<'_>, target: Target<'_>) -> Result<wgpu::CommandEncoder, String> {
+        let Frame { width, height, scene, camera, style, overlay } = *frame;
         self.upload_meshes(scene);
         let has_objects = self.write_objects(scene, style);
         let device = &self.gpu.device;
@@ -255,9 +322,13 @@ impl ViewRenderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("view") });
         {
             let bg = linear(style.background);
+            let final_view = match target {
+                Target::Surface(v) => v,
+                Target::Offscreen => &targets.offscreen.as_ref().ok_or("the view's textures were not made")?.resolved_view,
+            };
             let (view, resolve_target) = match &targets.msaa {
-                Some(msaa) => (msaa, Some(&targets.resolved_view)),
-                None => (&targets.resolved_view, None),
+                Some(msaa) => (msaa, Some(final_view)),
+                None => (final_view, None),
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view"),
@@ -302,24 +373,11 @@ impl ViewRenderer {
                 pass.draw(0..count(flat.len())?, 0..1);
             }
         }
-        encoder.copy_texture_to_buffer(
-            targets.resolved.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &targets.readback,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(targets.padded_row), rows_per_image: Some(height) },
-            },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
-        queue.submit([encoder.finish()]);
-        let image = read_back(device, targets)?;
-        if let Some(e) = self.gpu.take_error() {
-            return Err(format!("the GPU refused to draw the view: {e}"));
-        }
-        Ok(image)
+        Ok(encoder)
     }
 
-    fn ensure_targets(&mut self, width: u32, height: u32) {
-        if self.targets.as_ref().is_some_and(|t| t.width == width && t.height == height) {
+    fn ensure_targets(&mut self, width: u32, height: u32, offscreen: bool) {
+        if self.targets.as_ref().is_some_and(|t| t.width == width && t.height == height && (!offscreen || t.offscreen.is_some())) {
             return;
         }
         let device = &self.gpu.device;
@@ -338,18 +396,21 @@ impl ViewRenderer {
             })
         };
         let attach = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let resolved = texture("view", COLOR_FORMAT, 1, attach | wgpu::TextureUsages::COPY_SRC);
         let msaa = (samples > 1).then(|| texture("view msaa", COLOR_FORMAT, samples, attach).create_view(&Default::default()));
         let depth = texture("depth", DEPTH_FORMAT, samples, attach).create_view(&Default::default());
-        let padded_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: u64::from(padded_row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
+        let offscreen = offscreen.then(|| {
+            let resolved = texture("view", COLOR_FORMAT, 1, attach | wgpu::TextureUsages::COPY_SRC);
+            let padded_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: u64::from(padded_row) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let resolved_view = resolved.create_view(&Default::default());
+            Offscreen { resolved, resolved_view, readback, padded_row }
         });
-        let resolved_view = resolved.create_view(&Default::default());
-        self.targets = Some(Targets { width, height, msaa, resolved, resolved_view, depth, readback, padded_row });
+        self.targets = Some(Targets { width, height, msaa, depth, offscreen });
     }
 
     /// Uploads meshes this renderer hasn't seen and forgets the ones the scene no longer draws.
@@ -444,7 +505,7 @@ fn count(n: usize) -> Result<u32, String> {
 }
 
 /// Waits for the copy and answers the pixels, without the padding each row had for the copy.
-fn read_back(device: &wgpu::Device, targets: &Targets) -> Result<Image, String> {
+fn read_back(device: &wgpu::Device, width: u32, height: u32, targets: &Offscreen) -> Result<Image, String> {
     let slice = targets.readback.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -452,16 +513,16 @@ fn read_back(device: &wgpu::Device, targets: &Targets) -> Result<Image, String> 
     });
     device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).map_err(|e| format!("the GPU stopped while drawing: {e}"))?;
     rx.recv().map_err(|_| "the GPU never finished the frame".to_owned())?.map_err(|e| format!("the frame could not be read back: {e}"))?;
-    let row = targets.width as usize * 4;
-    let mut rgba = Vec::with_capacity(row * targets.height as usize);
+    let row = width as usize * 4;
+    let mut rgba = Vec::with_capacity(row * height as usize);
     {
         let mapped = slice.get_mapped_range().map_err(|e| format!("the frame could not be read back: {e}"))?;
-        for line in mapped.chunks(targets.padded_row as usize).take(targets.height as usize) {
+        for line in mapped.chunks(targets.padded_row as usize).take(height as usize) {
             rgba.extend_from_slice(&line[..row]);
         }
     }
     targets.readback.unmap();
-    Ok(Image { width: targets.width, height: targets.height, rgba })
+    Ok(Image { width, height, rgba })
 }
 
 /// sRGB to linear, for colours the shaders blend before the sRGB target encodes them again.

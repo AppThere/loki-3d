@@ -69,9 +69,9 @@ private const val KEY_ZOOM = 1.25
 private val renderThread = Dispatchers.Default.limitedParallelism(1)
 
 /**
- * The 3D view. The engine draws it with wgpu and hands the pixels over each time something changed (the readback
- * path of the plan; Android's own surface comes next). Pointer input goes to the engine as packed samples, where the
- * gestures are; the keys below go through commands, so the view works without a pointer:
+ * The 3D view. The engine draws it with wgpu: on Android straight onto a window surface ([WindowSurface]), elsewhere
+ * into pixels it hands over each time something changed (the plan's readback path). Pointer input goes to the engine
+ * as packed samples, where the gestures are; the keys below go through commands, so the view works without a pointer:
  *
  * arrows orbit, + and − zoom, Home frames everything.
  */
@@ -88,6 +88,7 @@ fun SceneView(
     var view by remember { mutableStateOf<Long?>(null) }
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
     var problem by remember { mutableStateOf("") }
+    var onSurface by remember { mutableStateOf(false) }
     val scale = LocalDensity.current.density
     val focus = remember { FocusRequester() }
     val statsSink by rememberUpdatedState(onStats)
@@ -119,7 +120,8 @@ fun SceneView(
         var lastFrames = 0L
         while (true) {
             val now = withFrameNanos { it }
-            val frame = withContext(renderThread) { runCatching { f.frame(id) }.getOrNull() }
+            // Onto the window surface where there is one; otherwise the pixels come back to be shown as an image.
+            val frame = withContext(renderThread) { runCatching { if (f.present(id) == NO_SURFACE) f.frame(id) else null }.getOrNull() }
             if (frame != null) image = rgbaToImageBitmap(frame.width, frame.height, frame.rgba)
             if (now - lastStats > STATS_EVERY_NS) {
                 val seconds = (now - lastStats) / 1e9
@@ -159,9 +161,11 @@ fun SceneView(
                 }
                 true
             }
-            .pointerInput(view, frames) {
+            .pointerInput(view, frames, onSurface) {
                 val id = view ?: return@pointerInput
                 val f = frames ?: return@pointerInput
+                // The window surface sends its own, rawer samples, so these would be the same input twice.
+                if (onSurface) return@pointerInput
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
@@ -175,8 +179,12 @@ fun SceneView(
             },
         contentAlignment = Alignment.Center,
     ) {
+        val id = view
+        if (id != null && frames != null) {
+            WindowSurface(id, frames, onActive = { onSurface = it }, onPress = { runCatching { focus.requestFocus() } }, modifier = Modifier.fillMaxSize())
+        }
         val frame = image
-        if (frame != null) Image(frame, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+        if (frame != null && !onSurface) Image(frame, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
         val note = when {
             client == null -> ""
             frames == null -> tr("The engine library has no 3D view functions, so the view can't draw. Rebuild it with scripts/build-desktop.sh.")
