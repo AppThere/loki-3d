@@ -25,14 +25,19 @@
 //!
 //! [`Session::open_project`] and [`Session::save_project`] read and write Loki 3D's own `.loki3d` project file, which
 //! keeps everything the document holds. [`Session::open_gltf`] and [`Session::save_gltf`] read and write glTF, and
-//! [`Session::open_usd`] and [`Session::save_usd`] USD. They take bytes, because the commands that name files wait for
-//! the automation folders (later in phase 1).
+//! [`Session::open_usd`] and [`Session::save_usd`] USD. They take bytes, for the app, which opens files through the
+//! platform's picker. The `file.open` and `file.save` commands name files instead, and reach only the automation
+//! folders the session was given ([`Session::set_file_roots`]).
+//! * `session.document`: `{"path"}`, the project file the document was opened from or last saved as, or null.
 //!
 //! Every command that changes the document is one undo step, and a command that fails changes nothing. Picking in
 //! the 3D view, handles and the tools come later in phase 1 of the plan.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+
+pub use craft_mcp::roots::Roots;
 
 use history::{History, Snapshot};
 use l3d_core::{Id, ObjectKind, Scene, Transform};
@@ -44,6 +49,7 @@ use l3d_render::{MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
 
 mod commands;
+mod files;
 mod history;
 pub mod input;
 pub mod viewport;
@@ -96,6 +102,10 @@ pub struct Session {
     history: History,
     /// The open 3D views, the one attached last first in line for the `view.*` commands.
     views: Vec<Arc<ViewportShared>>,
+    /// The folders `file.open` and `file.save` may reach; none until they are set.
+    roots: Option<Roots>,
+    /// The project file the document was opened from or last saved as, which `file.save` writes back to.
+    path: Option<PathBuf>,
 }
 
 impl Drop for Session {
@@ -124,6 +134,8 @@ impl Session {
             selection: Vec::new(),
             history: History::default(),
             views: Vec::new(),
+            roots: None,
+            path: None,
         }
     }
 
@@ -162,6 +174,7 @@ impl Session {
         (self.scene, self.meshes, self.sources, self.file) = (scene, meshes, sources, project.carried);
         self.selection.clear();
         self.history.clear();
+        self.path = None;
         self.refresh_views();
         Ok(warnings)
     }
@@ -205,6 +218,7 @@ impl Session {
         (self.scene, self.meshes, self.sources, self.file) = (scene, meshes, sources, imported.carried);
         self.selection.clear();
         self.history.clear();
+        self.path = None;
         self.refresh_views();
         Ok(imported.warnings)
     }
@@ -283,6 +297,7 @@ impl Session {
             "scene.objects" => Ok(self.objects_json()),
             "session.mode" => Ok(json!({"mode": self.mode.name()})),
             "session.selection" => Ok(self.selection_json()),
+            "session.document" => Ok(json!({"path": self.path.as_ref().map(|p| p.display().to_string())})),
             "session.history" => Ok(json!({"undo": self.history.undo_labels(), "redo": self.history.redo_labels()})),
             "viewport.attach" => {
                 let (w, h, scale) = size_params(params)?;

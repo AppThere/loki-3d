@@ -455,3 +455,14 @@ fn a_saved_project_reopens_as_it_was_and_keeps_handing_out_new_ids() {
     assert!(opened.open_project(b"not a project").is_err());
     assert_eq!(opened.scene.objects().len(), 3, "a file that isn't a project leaves the document as it was");
 }
+
+#[test]
+fn a_session_without_automation_folders_opens_and_saves_no_file_by_name() {
+    let mut s = Session::new();
+    s.add_empty(Some("Kept"));
+    let path = std::env::temp_dir().join("l3d-engine-no-roots.loki3d");
+    assert!(s.execute("file.save", &json!({"path": path.to_str().unwrap()})).is_err());
+    assert!(!path.exists());
+    assert!(s.execute("file.open", &json!({"path": path.to_str().unwrap()})).is_err());
+    assert_eq!(s.scene.objects().len(), 1);
+}

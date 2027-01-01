@@ -36,8 +36,7 @@ draws straight onto a window surface of its own.
   (`Session::open_gltf`, `Session::save_gltf`). What the scene can't hold yet (materials, UVs, skins, morph targets)
   is kept from the file it was opened from and written back, so a rigged file keeps its skin; a skin whose bone was
   deleted is left out, with a warning. Animations are read but not written yet, because `craft-mesh` doesn't write
-  them; that needs a change in craft-libs. There is no command or button for files yet: those wait for the
-  automation folders in phase 1.
+  them; that needs a change in craft-libs.
 - `l3d-io` also reads and writes USD (`.usda`, `.usdc` and `.usdz`) through the `openusd` crate, pure Rust
   (`Session::open_usd`, `Session::save_usd`). Only the file itself is read: references, payloads and sublayers that
   name other files aren't followed, and the warnings say so. A Z-up file or one in centimetres stands up in metres,
@@ -51,6 +50,14 @@ draws straight onto a window surface of its own.
   opened from, so what the scene doesn't model yet still goes back out when it is saved as glTF or USD again. Objects
   keep their ids, and the ids of deleted objects aren't handed out again after a reopen. A file from a newer version is
   refused with the reason; a damaged part (a mesh, a parent, a transform) is left out with a warning and the rest opens.
+- `file.open` and `file.save` open and save files by name (`.loki3d`, `.glb`, `.gltf`, `.usda`, `.usdc`, `.usdz`, picked
+  by the extension), but only inside the automation folders a session was given; a session without them refuses every
+  path. A save writes the whole file beside the old one and then puts it in place, so a failed save leaves the old
+  file as it was. The app will open files through the platform's own picker instead.
+- `loki3d-cli mcp --automation-read-root DIR --automation-write-root DIR` serves MCP on stdin and stdout over one
+  document, with three tools: `list_commands`, `run_command` and `query`. It refuses to start without both folders.
+  Build it with `cargo build --release -p l3d-cli` and register `target/release/loki3d-cli` by its absolute path as a
+  stdio server in your agent tool. `loki3d-cli commands` prints every command.
 - The other crates are empty stubs that name the phase of the plan that fills them.
 
 - `scripts/interop.sh` opens files Loki 3D wrote in other programs: USD in Pixar's own USD library, the one usdview
@@ -70,6 +77,7 @@ draws straight onto a window surface of its own.
 | `crates/l3d-rig`, `l3d-anim` | Rigging and animation (phases 5 and 6) |
 | `crates/l3d-eval`, `l3d-io`, `l3d-render` | Scene evaluation, import and export, the wgpu renderer |
 | `crates/l3d-automation` | The MCP server for agents |
+| `crates/l3d-cli` | `loki3d-cli`: the command list and the MCP server, without a window |
 | `native/opensubdiv` | OpenSubdiv's source (unmodified, in `vendor/`) and its binding |
 | `loki-3d/` | The Compose front end and its FFI crate (a Cargo workspace of its own, since the engine forbids `unsafe`) |
 

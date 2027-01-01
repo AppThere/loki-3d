@@ -1,0 +1,20 @@
+[package]
+name = "l3d-cli"
+description = "Loki 3D without a window: the command list and the MCP server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "loki3d-cli"
+path = "src/main.rs"
+
+[dependencies]
+l3d-automation.workspace = true
+l3d-engine.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
