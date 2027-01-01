@@ -29,9 +29,16 @@ a window surface of its own.
 - `native/opensubdiv` builds OpenSubdiv's CPU refiner from its source, with the `cc` crate and no CMake, and binds it
   through a thin C layer. It is a package of its own, outside the workspace, because calling C needs `unsafe`. It is
   built and tested on Linux; macOS, Windows and Android are set up but haven't been built yet.
+- `l3d-io` reads glTF (`.gltf` with everything embedded, and `.glb`) and writes `.glb`, through craft-libs'
+  `craft-mesh`. The engine opens a file in place of the document and saves the document back
+  (`Session::open_gltf`, `Session::save_gltf`). What the scene can't hold yet (materials, UVs, skins, morph targets)
+  is kept from the file it was opened from and written back, so a rigged file keeps its skin; a skin whose bone was
+  deleted is left out, with a warning. Animations are read but not written yet, because `craft-mesh` doesn't write
+  them; that needs a change in craft-libs. There is no command or button for files yet: those wait for the
+  automation folders in phase 1.
 - The other crates are empty stubs that name the phase of the plan that fills them.
 
-Still to come in phase 0: the glTF and USD round trips.
+Still to come in phase 0: the USD round trip, and checking the files in Godot and usdview.
 
 ## Layout
 

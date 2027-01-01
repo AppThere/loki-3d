@@ -17,6 +17,7 @@ repository = "https://github.com/AppThere/loki-3d"
 l3d-core = { path = "crates/l3d-core" }
 l3d-mesh = { path = "crates/l3d-mesh" }
 l3d-render = { path = "crates/l3d-render" }
+l3d-io = { path = "crates/l3d-io" }
 l3d-modifiers = { path = "crates/l3d-modifiers" }
 l3d-opensubdiv = { path = "native/opensubdiv" }
 # The same versions as TextureCraft, so its crates can join this workspace later without a second copy of either.
@@ -24,6 +25,9 @@ glam = "0.30"
 # Pinned: wgpu breaks its API every few months, so Loki 3D, TextureCraft and craft-libs move to a new one together.
 wgpu = "30"
 serde_json = "1"
+# Every craft-libs crate comes from one craft-libs revision, merged on its main branch. Only glTF is built: the
+# other formats come with their own phases.
+craft-mesh = { git = "https://github.com/storytold/craft-libs", rev = "457fd885e4c9a6fd154ac2d5f817cf5df1e2c490", default-features = false, features = ["gltf"] }
 # Vertex and uniform data handed to wgpu as bytes.
 bytemuck = { version = "1", features = ["derive"] }
 # Waits on wgpu's futures (adapter, device, buffer mapping), which finish at once on the native backends.

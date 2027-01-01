@@ -24,3 +24,5 @@ unused-allowed-license = "allow"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# storytold/craft-libs holds the suite's shared libraries (craft-mesh for glTF), pinned by revision in Cargo.toml.
+allow-git = ["https://github.com/storytold/craft-libs"]
