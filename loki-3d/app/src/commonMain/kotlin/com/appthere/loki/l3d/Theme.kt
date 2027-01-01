@@ -3,8 +3,12 @@ package com.appthere.loki.l3d
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 
-// Loki 3D starts on Loki Grid's neutral colours; its own palette comes with the viewport.
+// Loki 3D starts on Loki Grid's neutral colours, with the 3D view's own below.
 
 val LightColors = lightColorScheme(
     primary = Color(0xFF1F6FC5),
@@ -44,4 +48,48 @@ val DarkColors = darkColorScheme(
     surfaceContainerHigh = Color(0xFF2A2C30),
     outline = Color(0xFF86888C),
     outlineVariant = Color(0xFF3F4145),
+)
+
+/** The colours the 3D view draws with, one set per theme; the engine takes them as `viewport.style`. */
+class ViewPalette(
+    val background: Color,
+    val grid: Color,
+    /** The ground's X axis: red, as every 3D tool draws it, and never the only sign of it (it is also a line). */
+    val axisX: Color,
+    /** The ground's Z axis: blue. */
+    val axisZ: Color,
+    val mesh: Color,
+    val empty: Color,
+    /** The pen test's strokes and tilt marks. */
+    val stroke: Color,
+    val tilt: Color,
+) {
+    /** As `viewport.style` takes it: each colour `[r, g, b]` from 0 to 1. */
+    fun toStyle(): JsonObject = buildJsonObject {
+        for ((name, c) in listOf("background" to background, "grid" to grid, "axis_x" to axisX, "axis_z" to axisZ, "mesh" to mesh, "empty" to empty, "stroke" to stroke, "tilt" to tilt)) {
+            put(name, buildJsonArray { add(c.red); add(c.green); add(c.blue) })
+        }
+    }
+}
+
+val LightView = ViewPalette(
+    background = Color(0xFFE9ECF0),
+    grid = Color(0xFFC6CBD2),
+    axisX = Color(0xFFC8453B),
+    axisZ = Color(0xFF2E6FB8),
+    mesh = Color(0xFFB4BAC3),
+    empty = Color(0xFF1F6FC5),
+    stroke = Color(0xFF1F6FC5),
+    tilt = Color(0xFFB86A12),
+)
+
+val DarkView = ViewPalette(
+    background = Color(0xFF1A1C20),
+    grid = Color(0xFF363940),
+    axisX = Color(0xFFE0685E),
+    axisZ = Color(0xFF5E97D8),
+    mesh = Color(0xFFA8ADB5),
+    empty = Color(0xFF84B0DF),
+    stroke = Color(0xFF84B0DF),
+    tilt = Color(0xFFE8A54A),
 )

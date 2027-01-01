@@ -3,7 +3,6 @@ package com.appthere.loki.l3d
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,11 +10,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,10 +26,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.appthere.loki.kit.CanvasWorkspace
 import com.appthere.loki.kit.CraftTheme
@@ -44,14 +41,19 @@ import com.appthere.loki.kit.craftTypography
 import com.appthere.loki.kit.tr
 import com.appthere.loki.kit.trf
 import com.composables.icons.lucide.Brush
+import com.composables.icons.lucide.Globe
+import com.composables.icons.lucide.Grid3x3
 import com.composables.icons.lucide.Hand
 import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Maximize
 import com.composables.icons.lucide.MousePointer2
+import com.composables.icons.lucide.PenLine
 import com.composables.icons.lucide.PersonStanding
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Shapes
 import com.composables.icons.lucide.Trash2
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,12 +71,13 @@ private val MODES = listOf(
 
 /**
  * The Loki 3D window: the mode rail, the viewport, the outliner and the status bar, all through the engine's commands.
- * The viewport is a placeholder until the wgpu view lands (the plan's phase 0). [engine] is null when the engine
- * library is missing, and the window then says so instead of pretending to work.
+ * [engine] is null when the engine library is missing, and the window then says so instead of pretending to work;
+ * [frames] draws the 3D view and takes its pointer input.
  */
 @Composable
-fun App(engine: EngineTransport?) = CraftTheme(LightColors, DarkColors, craftTypography()) { _, _, _ ->
+fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(LightColors, DarkColors, craftTypography()) { _, _, dark ->
     val client = remember(engine) { engine?.let(::SceneClient) }
+    var stats by remember { mutableStateOf(ViewStats()) }
     var state by remember { mutableStateOf(SceneState()) }
     var message by remember { mutableStateOf(if (engine == null) tr("The engine library is missing, so nothing can run. Build it with scripts/build-desktop.sh.") else "") }
     var isError by remember { mutableStateOf(engine == null) }
@@ -115,6 +118,26 @@ fun App(engine: EngineTransport?) = CraftTheme(LightColors, DarkColors, craftTyp
                 IconButton(onClick = { run("object.addEmpty", done = tr("Added an empty.")) }, enabled = client != null) {
                     Icon(Lucide.Plus, contentDescription = tr("Add empty"), modifier = Modifier.size(18.dp))
                 }
+                IconButton(onClick = { run("object.addSphere", done = tr("Added a sphere.")) }, enabled = client != null) {
+                    Icon(Lucide.Globe, contentDescription = tr("Add sphere"), modifier = Modifier.size(18.dp))
+                }
+                // The plan's test mesh: 1.3 million triangles, to check that the view still orbits smoothly.
+                IconButton(
+                    onClick = { run("object.addSphere", mapOf("detail" to 8, "name" to "Test sphere"), tr("Added a sphere of 1.3 million triangles.")) },
+                    enabled = client != null,
+                ) {
+                    Icon(Lucide.Grid3x3, contentDescription = tr("Add test sphere of 1.3 million triangles"), modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { run("view.frameAll") }, enabled = client != null && "view.frameAll" !in state.disabled) {
+                    Icon(Lucide.Maximize, contentDescription = tr("Frame all"), modifier = Modifier.size(18.dp))
+                }
+                IconToggleButton(
+                    checked = stats.penTest,
+                    onCheckedChange = { run("view.penTest", done = if (it) tr("Pen test on: draw with the pen to see its pressure and tilt.") else tr("Pen test off.")) },
+                    enabled = client != null && "view.penTest" !in state.disabled,
+                ) {
+                    Icon(Lucide.PenLine, contentDescription = tr("Pen test"), modifier = Modifier.size(18.dp))
+                }
                 val target = selected
                 IconButton(
                     onClick = { if (target != null) run("object.delete", mapOf("id" to target), tr("Deleted the object.")).also { selected = null } },
@@ -137,7 +160,16 @@ fun App(engine: EngineTransport?) = CraftTheme(LightColors, DarkColors, craftTyp
             })
         },
         document = { DocumentTab(tr("Untitled scene"), dirty = state.objects.isNotEmpty()) },
-        canvas = { modifier -> Viewport(modifier) },
+        canvas = { modifier ->
+            SceneView(
+                client,
+                frames,
+                if (dark) DarkView else LightView,
+                runCommand = { command, params -> run(command, params) },
+                onStats = { stats = it },
+                modifier = modifier,
+            )
+        },
         panels = listOf(outliner),
         openPanel = openPanel,
         onOpenPanel = { openPanel = it },
@@ -146,6 +178,19 @@ fun App(engine: EngineTransport?) = CraftTheme(LightColors, DarkColors, craftTyp
                 if (state.version.isNotEmpty()) add(trf("Engine {version}", "version" to state.version))
                 add(trf("{mode} mode", "mode" to state.mode.replaceFirstChar { it.uppercase() }))
                 add(trf("{count} objects", "count" to state.objects.size))
+                if (stats.triangles > 0) add(trf("{count} triangles", "count" to stats.triangles))
+                if (stats.frames > 0) add(trf("{ms} ms a frame, {fps} fps", "ms" to oneDecimal(stats.frameMs), "fps" to stats.fps.roundToInt()))
+                if (stats.penSeen) {
+                    add(
+                        trf(
+                            "Pen: pressure {pressure}, tilt {x}° by {y}°, {rate} Hz",
+                            "pressure" to oneDecimal(stats.pressure * 100) + "%",
+                            "x" to stats.tiltX.roundToInt(),
+                            "y" to stats.tiltY.roundToInt(),
+                            "rate" to stats.penRateHz.roundToInt(),
+                        ),
+                    )
+                }
             }
             StatusBar(segments, message, isError)
         },
@@ -153,16 +198,10 @@ fun App(engine: EngineTransport?) = CraftTheme(LightColors, DarkColors, craftTyp
     )
 }
 
-/** The 3D view's place. Until the wgpu viewport lands it says so, rather than drawing something that looks like a scene. */
-@Composable
-private fun Viewport(modifier: Modifier) {
-    val text = tr("The 3D view isn't built yet. It comes next, in phase 0 of the plan.")
-    Box(
-        modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest).semantics { contentDescription = text },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 360.dp).padding(16.dp))
-    }
+/** [v] with one decimal place, the same on every platform. */
+private fun oneDecimal(v: Double): String {
+    val tenths = (v * 10).roundToInt()
+    return "${tenths / 10}.${kotlin.math.abs(tenths % 10)}"
 }
 
 /** The scene's objects, one row each; a row selects its object for Delete. */
@@ -170,7 +209,7 @@ private fun Viewport(modifier: Modifier) {
 private fun Outliner(objects: List<SceneObject>, selected: Long?, onSelect: (Long?) -> Unit, modifier: Modifier) {
     if (objects.isEmpty()) {
         Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.Top) {
-            Text(tr("The scene is empty. Add an empty with the plus button."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(tr("The scene is empty. Add a sphere or an empty with the buttons above."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         return
     }

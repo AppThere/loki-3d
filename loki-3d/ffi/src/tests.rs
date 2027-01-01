@@ -63,3 +63,45 @@ fn command_state_names_what_cannot_run_and_why() {
     // SAFETY: from `loki_session_new`, freed once.
     unsafe { loki_session_free(s) };
 }
+
+#[test]
+fn a_view_takes_packed_input_and_hands_out_frames_only_when_changed() {
+    let s = loki_session_new();
+    let r = call(s, "viewport.attach", Some(r#"{"width":64,"height":48,"scale":1}"#));
+    assert_eq!(r["ok"], true, "{r}");
+    let view = r["result"]["viewport"].as_u64().unwrap();
+    let yaw = |s| call(s, "viewport.camera", Some(&format!(r#"{{"viewport":{view}}}"#)))["result"]["yaw"].as_f64().unwrap();
+    let before = yaw(s);
+    let mut down = l3d_engine::input::InputSample::new(1, l3d_engine::input::Device::Mouse, l3d_engine::input::Phase::Down, 10.0, 10.0);
+    down.buttons = l3d_engine::input::PRIMARY;
+    let mut drag = down;
+    (drag.phase, drag.x) = (l3d_engine::input::Phase::Move, 40.0);
+    let bytes: Vec<u8> = [down, drag].iter().flat_map(|s| s.to_bytes()).collect();
+    // SAFETY: two whole samples.
+    assert_eq!(unsafe { l3d_input(view, bytes.as_ptr(), 2) }, 0);
+    assert!((yaw(s) - before).abs() > 0.1, "the drag orbited the view");
+    // SAFETY: a short count for the bytes given is refused before reading, and null with a count is refused.
+    unsafe {
+        assert_eq!(l3d_input(view, ptr::null(), 1), -1);
+        assert_eq!(l3d_input(u64::MAX, bytes.as_ptr(), 1), -1);
+    }
+
+    let (mut w, mut h) = (u32::MAX, u32::MAX);
+    // SAFETY: valid out-pointers.
+    let first = unsafe { l3d_viewport_frame(view, &mut w, &mut h) };
+    if first.is_null() {
+        let stats = call(s, "viewport.stats", Some(&format!(r#"{{"viewport":{view}}}"#)));
+        assert!(stats["result"]["error"].is_string(), "a frame that wasn't drawn says why: {stats}");
+    } else {
+        assert_eq!((w, h), (64, 48));
+        // SAFETY: the buffer and its length, freed once.
+        unsafe { loki_buffer_free(first, w as usize * h as usize * 4) };
+        // SAFETY: valid out-pointers.
+        assert!(unsafe { l3d_viewport_frame(view, &mut w, &mut h) }.is_null(), "nothing changed");
+        assert_eq!((w, h), (0, 0));
+    }
+    // SAFETY: from `loki_session_new`, freed once.
+    unsafe { loki_session_free(s) };
+    // SAFETY: null out-pointers are allowed.
+    assert!(unsafe { l3d_viewport_frame(view, ptr::null_mut(), ptr::null_mut()) }.is_null(), "the view closed with its session");
+}

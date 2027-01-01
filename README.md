@@ -8,16 +8,23 @@ The build plan, with its phases, is here: [Loki 3D: build plan for an open 3D su
 
 ## Where it stands
 
-This is the first commit. The scene and the command interface work; nothing draws in 3D yet.
+Phase 0 of the plan is under way. The 3D view draws and orbits on the desktop; Android draws through the same path
+until it gets its own surface.
 
-- `l3d-core` holds the scene: objects with ids, names, transforms and parents.
-- `l3d-engine` holds the session and its commands: add and delete an empty, and the five modes. Only Object mode is
-  built; the others are refused with the reason, so no tool pretends to work.
+- `l3d-core` holds the scene: objects with ids, names, transforms and parents. Objects are empties or meshes.
+- `l3d-mesh` holds triangle meshes. So far it makes icospheres, up to 1.3 million triangles for the plan's speed test.
+- `l3d-render` draws a view with wgpu: meshes, the ground grid and its axes, empties, and the pen test's strokes. It
+  draws off screen and reads the pixels back, the plan's desktop path.
+- `l3d-engine` holds the session and its commands: add an empty or a sphere, delete, the five modes, and the view's
+  commands (frame all, orbit, zoom, pan, pen test). Only Object mode is built; the others are refused with the reason,
+  so no tool pretends to work. It also holds the view's gestures, so every platform moves the camera the same way:
+  mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
+- The window (`loki-3d/`) shows the view with the mode rail, an outliner and a status bar that gives the frame time,
+  the triangles drawn and the pen's last reading. Arrow keys orbit, plus and minus zoom, and Home frames everything.
 - The other crates are empty stubs that name the phase of the plan that fills them.
-- The window (`loki-3d/`) opens on the desktop and Android with the mode rail, an outliner and a status bar. Where the
-  3D view will be, it says that the view isn't built yet.
 
-Phase 0 of the plan comes next: the wgpu viewport.
+Still to come in phase 0: Android's own surface and pen input path, the OpenSubdiv build, and the glTF and USD round
+trips.
 
 ## Layout
 

@@ -13,7 +13,8 @@ import com.appthere.loki.kit.nameMacApplication
 fun main() = application {
     nameMacApplication(APP_NAME)
     val engine = remember { openEngine() }
+    val frames = remember { if (engine != null) viewFrames() else null }
     Window(onCloseRequest = { engine?.close(); exitApplication() }, title = APP_NAME, state = rememberWindowState(size = DpSize(1200.dp, 800.dp))) {
-        App(engine)
+        App(engine, frames)
     }
 }

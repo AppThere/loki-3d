@@ -6,8 +6,13 @@
 //! * [`loki_session_new`] / [`loki_session_free`]: an in-process editing session.
 //! * [`loki_call`]: `method` + JSON `params` in, `{"ok":true,"result":…}` or `{"ok":false,"error":"…"}` out (free
 //!   with [`loki_string_free`]). The methods are [`l3d_engine::Session::call`]'s, plus the kit's `loki.*` ones below.
-//! * [`loki_render_page`]: always null. Loki 3D's view is a wgpu viewport, not a page bitmap; the viewport and pen
-//!   functions the plan describes are added beside these in phase 0.
+//! * [`loki_render_page`]: always null. Loki 3D's view is a wgpu viewport, not a page bitmap.
+//!
+//! Beside them, the 3D view's two functions, which take a view id from the `viewport.attach` method rather than the
+//! session, so the front end's render thread can draw while the session answers a command:
+//!
+//! * [`l3d_viewport_frame`]: the view's next frame as RGBA pixels, or null when nothing changed since the last one.
+//! * [`l3d_input`]: packed pointer samples (`l3d_engine::input`), many per call.
 //!
 //! Front-end-only methods, prefixed `loki.`:
 //!
@@ -138,15 +143,64 @@ pub extern "C" fn loki_render_page(_s: *mut LokiSession, _page: u32, _scale: f32
     ptr::null_mut()
 }
 
-/// Free a buffer from [`loki_render_page`], which hands out none yet. Null is ignored.
+/// Free a buffer from [`l3d_viewport_frame`] (or [`loki_render_page`], which hands out none). Null is ignored.
 ///
 /// # Safety
-/// `p`/`len` are exactly what [`loki_render_page`] returned, and not yet freed.
+/// `p`/`len` are exactly the pointer and `width * height * 4` that [`l3d_viewport_frame`] returned, and not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn loki_buffer_free(p: *mut u8, len: usize) {
     if !p.is_null() {
         // SAFETY: a boxed slice of exactly `len` bytes, the only kind of buffer this library hands out.
         drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(p, len)) });
+    }
+}
+
+/// Draws 3D view `view` if anything changed since its last frame: straight-alpha RGBA8 pixels, `*width` × `*height`
+/// × 4 bytes, to free with [`loki_buffer_free`]. Null with `*width` and `*height` set to 0 when nothing changed, and
+/// also when drawing failed, whose reason `viewport.stats` answers as `error`.
+///
+/// # Safety
+/// `width` and `height` are null or valid for a write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn l3d_viewport_frame(view: u64, width: *mut u32, height: *mut u32) -> *mut u8 {
+    let image = catch_unwind(|| l3d_engine::viewport::frame(view)).ok().and_then(Result::ok).flatten();
+    let (w, h, out) = match image {
+        Some(img) if img.rgba.len() == img.width as usize * img.height as usize * 4 => {
+            (img.width, img.height, Box::into_raw(img.rgba.into_boxed_slice()).cast::<u8>())
+        }
+        _ => (0, 0, ptr::null_mut()),
+    };
+    // SAFETY: null or valid for a write, per the caller's contract.
+    unsafe {
+        if let Some(p) = width.as_mut() {
+            *p = w;
+        }
+        if let Some(p) = height.as_mut() {
+            *p = h;
+        }
+    }
+    out
+}
+
+/// Queues `count` packed input samples (56 bytes each, see `l3d_engine::input`) for 3D view `view`. 0 when taken,
+/// −1 when the view is gone or a sample is malformed (then none of them are taken).
+///
+/// # Safety
+/// `samples` is null (with `count` 0) or points to `count` × 56 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn l3d_input(view: u64, samples: *const u8, count: u32) -> i32 {
+    let Some(len) = (count as usize).checked_mul(l3d_engine::input::SAMPLE_BYTES) else { return -1 };
+    let bytes: &[u8] = if len == 0 {
+        &[]
+    } else if samples.is_null() {
+        return -1;
+    } else {
+        // SAFETY: `len` readable bytes, per the caller's contract.
+        unsafe { std::slice::from_raw_parts(samples, len) }
+    };
+    match catch_unwind(|| l3d_engine::viewport::input(view, bytes)) {
+        Ok(Ok(())) => 0,
+        _ => -1,
     }
 }
 

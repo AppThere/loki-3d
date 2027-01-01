@@ -4,11 +4,13 @@ use std::collections::HashSet;
 
 use crate::{Id, IdGen, Mat4, Transform};
 
-/// What an object is. Only empties exist so far; meshes, cameras, lights and armatures come with their crates.
+/// What an object is. Empties and meshes exist so far; cameras, lights and armatures come with their crates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectKind {
     /// A point in space that carries a transform and children, and draws nothing.
     Empty,
+    /// A triangle mesh. The engine keeps its geometry beside the scene, keyed by the object's id.
+    Mesh,
 }
 
 impl ObjectKind {
@@ -16,6 +18,7 @@ impl ObjectKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Empty => "empty",
+            Self::Mesh => "mesh",
         }
     }
 }

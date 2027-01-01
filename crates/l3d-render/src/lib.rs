@@ -1,6 +1,131 @@
-//! The viewport, drawn with wgpu: shading modes, overlays, gizmos and picking, into a surface the front end places.
+//! The viewport, drawn with wgpu: shaded meshes, the ground grid and axes, empties, and a flat overlay, rendered
+//! off screen and read back as RGBA pixels.
 //!
-//! Not written yet: the phase 0 spikes come first. Every crate that draws uses the wgpu re-exported here, so the
-//! whole app stays on the one pinned version (30, the same as TextureCraft's).
+//! This is phase 0's view: the desktop shows the read-back pixels (the plan's "desktop v1"), and Android draws the same
+//! way until its `SurfaceView` path lands. Overlays are drawn here, inside the view, so they never lag behind it.
+//! Every crate that draws uses the wgpu re-exported here, so the whole app stays on the one pinned version (30, the
+//! same as TextureCraft's).
+//!
+//! * [`Gpu::shared`] opens the one GPU device every view shares, the first time a view is drawn.
+//! * [`ViewRenderer`] draws one view: [`ViewRenderer::render`] takes a [`RenderScene`], an [`OrbitCamera`], a
+//!   [`Style`] and an [`Overlay`] and answers an [`Image`].
 
+use std::sync::Arc;
+
+use glam::{Mat4, Vec3};
+use l3d_mesh::TriMesh;
+
+mod camera;
+mod gpu;
+mod view;
+
+pub use camera::OrbitCamera;
+pub use gpu::Gpu;
+pub use view::ViewRenderer;
 pub use wgpu;
+
+/// One mesh to draw, where it is in the world.
+#[derive(Clone, Debug)]
+pub struct MeshInstance {
+    /// Shared with the document, so a scene snapshot copies no vertices. The renderer keeps each mesh on the GPU for as
+    /// long as the same `Arc` is drawn.
+    pub mesh: Arc<TriMesh>,
+    /// Object space to world space.
+    pub model: Mat4,
+}
+
+/// What a view draws: a snapshot of the document, made by the engine whenever the document changes.
+#[derive(Clone, Debug, Default)]
+pub struct RenderScene {
+    pub meshes: Vec<MeshInstance>,
+    /// Empties, drawn as small axis crosses: each is object space to world space.
+    pub empties: Vec<Mat4>,
+}
+
+impl RenderScene {
+    /// The triangles the view draws each frame.
+    pub fn triangle_count(&self) -> usize {
+        self.meshes.iter().map(|m| m.mesh.triangle_count()).sum()
+    }
+
+    /// A sphere around everything in the scene, as its centre and radius; `None` for an empty scene.
+    pub fn bounds(&self) -> Option<(Vec3, f32)> {
+        let corners = self.meshes.iter().filter_map(|m| {
+            let (lo, hi) = m.mesh.bounds()?;
+            let box_corners = [0, 1, 2, 3, 4, 5, 6, 7]
+                .map(|i| Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }));
+            Some(box_corners.map(|c| m.model.transform_point3(c)))
+        });
+        let points: Vec<Vec3> = corners.flatten().chain(self.empties.iter().map(|m| m.transform_point3(Vec3::ZERO))).collect();
+        let first = *points.first()?;
+        let (lo, hi) = points.iter().fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let center = (lo + hi) / 2.0;
+        Some((center, ((hi - lo).length() / 2.0).max(0.5)))
+    }
+}
+
+/// An sRGB colour, each channel 0 to 1, as the front end's theme gives it.
+pub type Rgb = [f32; 3];
+
+/// The view's colours. They come from the front end's theme, so the view follows light and dark themes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub background: Rgb,
+    pub grid: Rgb,
+    /// The X axis line on the ground.
+    pub axis_x: Rgb,
+    /// The Z axis line on the ground.
+    pub axis_z: Rgb,
+    pub mesh: Rgb,
+    pub empty: Rgb,
+    /// The pen test's strokes.
+    pub stroke: Rgb,
+    /// The pen test's tilt marks.
+    pub tilt: Rgb,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            background: [0.13, 0.14, 0.16],
+            grid: [0.27, 0.28, 0.31],
+            axis_x: [0.78, 0.33, 0.33],
+            axis_z: [0.33, 0.52, 0.82],
+            mesh: [0.72, 0.73, 0.75],
+            empty: [0.85, 0.85, 0.85],
+            stroke: [0.52, 0.69, 0.87],
+            tilt: [0.95, 0.75, 0.35],
+        }
+    }
+}
+
+/// One sample of a pen stroke on the overlay, in pixels from the view's top left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrokePoint {
+    pub x: f32,
+    pub y: f32,
+    /// 0 to 1.
+    pub pressure: f32,
+    /// The pen's lean in degrees along x and y (the Pointer Events convention), when the pen reports it.
+    pub tilt: Option<(f32, f32)>,
+}
+
+/// What is drawn flat over the scene.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Overlay<'a> {
+    /// The pen test's strokes: each is drawn as a ribbon as wide as the pressure, with a mark showing the tilt.
+    pub strokes: &'a [Vec<StrokePoint>],
+    /// Pixels per density-independent pixel, so lines keep their size on dense screens.
+    pub scale: f32,
+}
+
+/// A rendered frame: opaque RGBA8, `width * height * 4` bytes, rows top to bottom.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[cfg(test)]
+mod tests;
