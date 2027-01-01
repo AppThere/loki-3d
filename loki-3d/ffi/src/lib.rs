@@ -13,6 +13,9 @@
 //!
 //! * [`l3d_viewport_frame`]: the view's next frame as RGBA pixels, or null when nothing changed since the last one.
 //! * [`l3d_input`]: packed pointer samples (`l3d_engine::input`), many per call.
+//! * [`l3d_viewport_present`]: draws the view onto its window surface, where it has one.
+//!
+//! On Android, two JNI functions hand a `SurfaceView`'s surface to a view and take it back (the `android` module).
 //!
 //! Front-end-only methods, prefixed `loki.`:
 //!
@@ -203,6 +206,22 @@ pub unsafe extern "C" fn l3d_input(view: u64, samples: *const u8, count: u32) ->
         _ => -1,
     }
 }
+
+/// Draws 3D view `view` onto its window surface if anything changed since its last frame. 1 when it drew, 0 when
+/// nothing changed or the window took no frame this time, −1 when the view has no surface (then use
+/// [`l3d_viewport_frame`]), and −2 when the view is gone or drawing failed (`viewport.stats` answers why as `error`).
+#[unsafe(no_mangle)]
+pub extern "C" fn l3d_viewport_present(view: u64) -> i32 {
+    match catch_unwind(|| l3d_engine::viewport::present(view)) {
+        Ok(Ok(Some(true))) => 1,
+        Ok(Ok(Some(false))) => 0,
+        Ok(Ok(None)) => -1,
+        _ => -2,
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android;
 
 #[cfg(test)]
 mod tests;

@@ -34,6 +34,8 @@ pub mod input;
 pub mod viewport;
 
 pub use commands::{COMMANDS, CommandSpec};
+/// The renderer, for the platform layer that makes window surfaces on its GPU instance ([`viewport::attach_surface`]).
+pub use l3d_render as render;
 pub use viewport::ViewportShared;
 
 /// The app's name, as the front ends show it.

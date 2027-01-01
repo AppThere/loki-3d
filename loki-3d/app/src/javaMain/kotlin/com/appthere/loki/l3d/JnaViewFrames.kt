@@ -5,10 +5,12 @@ import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.IntByReference
 
-// Mirrors the two declarations in ffi/include/loki.h, and the buffer free they share with the kit's binding.
+// Mirrors the three declarations in ffi/include/loki.h, and the buffer free they share with the kit's binding.
 @Suppress("FunctionName", "ktlint:standard:function-naming")
 private interface ViewAbi : Library {
     fun l3d_viewport_frame(view: Long, width: IntByReference, height: IntByReference): Pointer?
+
+    fun l3d_viewport_present(view: Long): Int
 
     fun l3d_input(view: Long, samples: ByteArray?, count: Int): Int
 
@@ -27,6 +29,8 @@ private class JnaViewFrames(private val abi: ViewAbi) : ViewFrames {
             abi.loki_buffer_free(p, len)
         }
     }
+
+    override fun present(view: Long): Int = abi.l3d_viewport_present(view)
 
     override fun input(view: Long, samples: ByteArray, count: Int): Boolean = count == 0 || abi.l3d_input(view, samples, count) == 0
 }

@@ -17,11 +17,13 @@ use l3d_mesh::TriMesh;
 
 mod camera;
 mod gpu;
+mod surface;
 mod view;
 
 pub use camera::OrbitCamera;
 pub use gpu::Gpu;
-pub use view::ViewRenderer;
+pub use surface::ViewSurface;
+pub use view::{Frame, ViewRenderer};
 pub use wgpu;
 
 /// One mesh to draw, where it is in the world.

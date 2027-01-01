@@ -100,8 +100,10 @@ fn a_view_takes_packed_input_and_hands_out_frames_only_when_changed() {
         assert!(unsafe { l3d_viewport_frame(view, &mut w, &mut h) }.is_null(), "nothing changed");
         assert_eq!((w, h), (0, 0));
     }
+    assert_eq!(l3d_viewport_present(view), -1, "no window surface, so frames come from l3d_viewport_frame");
     // SAFETY: from `loki_session_new`, freed once.
     unsafe { loki_session_free(s) };
     // SAFETY: null out-pointers are allowed.
     assert!(unsafe { l3d_viewport_frame(view, ptr::null_mut(), ptr::null_mut()) }.is_null(), "the view closed with its session");
+    assert_eq!(l3d_viewport_present(view), -2, "a closed view can't present");
 }

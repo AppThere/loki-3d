@@ -8,6 +8,10 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter: wgpu::AdapterInfo,
+    /// The instance the device came from, which also makes the window surfaces a view can draw onto.
+    pub instance: wgpu::Instance,
+    /// The adapter itself, which says what a surface can show.
+    pub(crate) adapter_handle: wgpu::Adapter,
     /// The largest multisample count the view's colour and depth formats both take, up to 4.
     pub(crate) samples: u32,
     /// The last error wgpu reported outside a call that returns one, for the view's status.
@@ -65,7 +69,7 @@ impl Gpu {
                     .all(|f| adapter.get_texture_format_features(*f).flags.sample_count_supported(n))
             })
             .unwrap_or(1);
-        Ok(Self { device, queue, adapter: adapter.get_info(), samples, errors })
+        Ok(Self { device, queue, adapter: adapter.get_info(), instance, adapter_handle: adapter, samples, errors })
     }
 
     /// The last error wgpu reported on its own, taken so it is reported once.
