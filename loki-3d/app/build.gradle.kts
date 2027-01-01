@@ -38,7 +38,7 @@ kotlin {
         androidMain {
             dependencies {
                 implementation(libs.androidx.activity.compose)
-                implementation("${libs.jna.android.get()}@aar")
+                implementation("${libs.jna.get()}@aar")
             }
         }
         jvmTest.dependencies {
