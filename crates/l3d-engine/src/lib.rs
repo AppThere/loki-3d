@@ -8,7 +8,12 @@
 //! * `engine.commands`: every command, with `id`, `label`, `menu`, `params`, `shortcut`, `enabled` and
 //!   `disabled_reason`.
 //! * `engine.execute`: `{"command": id, "params": {…}}` runs a command.
-//! * `scene.objects`: the scene's objects, in order: `{"id", "name", "kind", "parent", "triangles"}`.
+//! * `scene.objects`: the scene's objects, in order: `{"id", "name", "kind", "parent", "triangles", "selected",
+//!   "transform"}`, the transform relative to the parent as `{"translation", "rotation", "scale"}`, the rotation in
+//!   degrees about X, then Y, then Z.
+//! * `session.selection`: `{"selected": [ids], "active": id or null}`, the active object being the one selected last.
+//! * `session.history`: `{"undo": [labels], "redo": [labels]}`, what undo would take back (the next one last) and
+//!   what redo would make again (the next one last).
 //! * `viewport.attach`: `{"width", "height", "scale", "style"?}` in pixels opens a 3D view and answers
 //!   `{"viewport": id}`. The front end then draws it with [`viewport::frame`] and feeds it input with
 //!   [`viewport::input`] (the C ABI's `l3d_viewport_frame` and `l3d_input`).
@@ -22,12 +27,13 @@
 //! [`Session::save_usd`] USD; they take bytes, because the commands that name files wait for the automation roots
 //! (phase 1).
 //!
-//! Only the start of the scene, the modes and the 3D view exist so far. Undo, selection and the tools come in phase 1
-//! of the plan.
+//! Every command that changes the document is one undo step, and a command that fails changes nothing. Picking in
+//! the 3D view, handles and the tools come later in phase 1 of the plan.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use history::{History, Snapshot};
 use l3d_core::{Id, ObjectKind, Scene, Transform};
 pub use l3d_io::usd::Format as UsdFormat;
 use l3d_io::{Carried, ExportObject, Imported, Source};
@@ -36,6 +42,7 @@ use l3d_render::{MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
 
 mod commands;
+mod history;
 pub mod input;
 pub mod viewport;
 
@@ -81,6 +88,10 @@ pub struct Session {
     file: Carried,
     /// Which of that file's objects each scene object came from.
     sources: HashMap<Id, Source>,
+    /// The selected objects, the active one last.
+    selection: Vec<Id>,
+    /// The changes that undo and redo can take back and make again.
+    history: History,
     /// The open 3D views, the one attached last first in line for the `view.*` commands.
     views: Vec<Arc<ViewportShared>>,
 }
@@ -102,7 +113,16 @@ impl Default for Session {
 impl Session {
     /// A session with an empty scene, in object mode.
     pub fn new() -> Self {
-        Self { scene: Scene::new(), mode: Mode::Object, meshes: HashMap::new(), file: Carried::default(), sources: HashMap::new(), views: Vec::new() }
+        Self {
+            scene: Scene::new(),
+            mode: Mode::Object,
+            meshes: HashMap::new(),
+            file: Carried::default(),
+            sources: HashMap::new(),
+            selection: Vec::new(),
+            history: History::default(),
+            views: Vec::new(),
+        }
     }
 
     /// Opens a glTF or GLB file that names no other file in place of the document, and answers what the reader left
@@ -135,6 +155,8 @@ impl Session {
             ids.push(id);
         }
         (self.scene, self.meshes, self.sources, self.file) = (scene, meshes, sources, imported.carried);
+        self.selection.clear();
+        self.history.clear();
         self.refresh_views();
         Ok(imported.warnings)
     }
@@ -212,6 +234,8 @@ impl Session {
             }
             "scene.objects" => Ok(self.objects_json()),
             "session.mode" => Ok(json!({"mode": self.mode.name()})),
+            "session.selection" => Ok(self.selection_json()),
+            "session.history" => Ok(json!({"undo": self.history.undo_labels(), "redo": self.history.redo_labels()})),
             "viewport.attach" => {
                 let (w, h, scale) = size_params(params)?;
                 let style = style_param(params.get("style"), Style::default())?;
@@ -243,15 +267,53 @@ impl Session {
         }
     }
 
-    /// Runs one command by id, if it can run now.
+    /// Runs one command by id, if it can run now. A command that changes the document becomes one undo step; one
+    /// that fails leaves the document as it was.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         let spec = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| format!("there is no command {id}"))?;
         (spec.enabled)(self)?;
-        let out = (spec.run)(self, params)?;
+        let before = spec.undo.is_some().then(|| self.snapshot());
+        let out = match (spec.run)(self, params) {
+            Ok(out) => out,
+            Err(e) => {
+                if let Some(before) = before {
+                    self.restore(before);
+                }
+                return Err(e);
+            }
+        };
+        if let (Some(label), Some(before)) = (spec.undo, before) {
+            self.history.record(label, before);
+        }
         if !id.starts_with("view.") {
             self.refresh_views();
         }
         Ok(out)
+    }
+
+    /// The document as it stands, for the undo journal.
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { scene: self.scene.clone(), meshes: self.meshes.clone(), sources: self.sources.clone(), selection: self.selection.clone() }
+    }
+
+    /// Puts the document back as a snapshot had it. Ids handed out since stay used, so an id never names two things.
+    fn restore(&mut self, mut state: Snapshot) {
+        state.scene.reserve_ids_of(&self.scene);
+        (self.scene, self.meshes, self.sources, self.selection) = (state.scene, state.meshes, state.sources, state.selection);
+    }
+
+    /// Takes the last change back and answers its label.
+    fn undo(&mut self) -> Result<&'static str, String> {
+        let (label, state) = self.history.undo(self.snapshot()).ok_or("there is nothing to undo")?;
+        self.restore(state);
+        Ok(label)
+    }
+
+    /// Makes the last undone change again and answers its label.
+    fn redo(&mut self) -> Result<&'static str, String> {
+        let (label, state) = self.history.redo(self.snapshot()).ok_or("there is nothing to redo")?;
+        self.restore(state);
+        Ok(label)
     }
 
     /// The view a `viewport.*` call names, by its `viewport` id.
@@ -289,20 +351,35 @@ impl Session {
                 .iter()
                 .map(|o| {
                     let triangles = self.meshes.get(&o.id).map(|m| m.triangle_count());
-                    json!({"id": o.id.get(), "name": o.name, "kind": o.kind.name(), "parent": o.parent.map(Id::get), "triangles": triangles})
+                    json!({
+                        "id": o.id.get(),
+                        "name": o.name,
+                        "kind": o.kind.name(),
+                        "parent": o.parent.map(Id::get),
+                        "triangles": triangles,
+                        "selected": self.selection.contains(&o.id),
+                        "transform": commands::transform_json(&o.transform),
+                    })
                 })
                 .collect(),
         )
     }
 
+    fn selection_json(&self) -> Value {
+        json!({"selected": self.selection.iter().map(|id| id.get()).collect::<Vec<_>>(), "active": self.selection.last().map(|id| id.get())})
+    }
+
     fn add_empty(&mut self, name: Option<&str>) -> Id {
         let name = name.map_or_else(|| format!("Empty {}", self.scene.objects().len() + 1), str::to_owned);
-        self.scene.add(name, ObjectKind::Empty, Transform::IDENTITY)
+        let id = self.scene.add(name, ObjectKind::Empty, Transform::IDENTITY);
+        self.selection = vec![id];
+        id
     }
 
     fn add_mesh(&mut self, name: String, mesh: TriMesh) -> Id {
         let id = self.scene.add(name, ObjectKind::Mesh, Transform::IDENTITY);
         self.meshes.insert(id, Arc::new(mesh));
+        self.selection = vec![id];
         id
     }
 
@@ -310,6 +387,7 @@ impl Session {
         self.scene.remove(id).map_err(|e| e.to_string())?;
         self.meshes.remove(&id);
         self.sources.remove(&id);
+        self.selection.retain(|s| *s != id);
         Ok(())
     }
 }
