@@ -45,6 +45,151 @@ fn a_smooth_cube_takes_its_level_and_refuses_one_past_the_limit() {
     assert_eq!(s.call("scene.objects", &json!({})).unwrap().as_array().map(Vec::len), Some(2));
 }
 
+mod history {
+    use serde_json::{Value, json};
+
+    use crate::Session;
+    use l3d_core::{Id, Vec3};
+
+    fn run(s: &mut Session, command: &str, params: Value) -> Result<Value, String> {
+        s.call("engine.execute", &json!({"command": command, "params": params}))
+    }
+
+    fn add(s: &mut Session, name: &str) -> u64 {
+        run(s, "object.addEmpty", json!({"name": name})).unwrap()["id"].as_u64().unwrap()
+    }
+
+    fn world(s: &Session, id: u64) -> Vec3 {
+        s.scene().world_matrix(Id::from_raw(id)).unwrap().transform_point3(Vec3::ZERO)
+    }
+
+    fn undo_count(s: &mut Session) -> usize {
+        s.call("session.history", &json!({})).unwrap()["undo"].as_array().unwrap().len()
+    }
+
+    #[test]
+    fn undo_takes_a_change_back_and_redo_makes_it_again() {
+        let mut s = Session::new();
+        let a = add(&mut s, "A");
+        run(&mut s, "object.move", json!({"by": [2, 0, 0]})).unwrap();
+        let moved = world(&s, a);
+        assert_eq!(run(&mut s, "edit.undo", json!({})).unwrap()["undid"], "Move");
+        assert!(world(&s, a).x < moved.x, "undo should put the object back");
+        run(&mut s, "edit.redo", json!({})).unwrap();
+        assert!((world(&s, a) - moved).length() < 1e-5, "redo should move it again");
+        run(&mut s, "edit.undo", json!({})).unwrap();
+        run(&mut s, "edit.undo", json!({})).unwrap();
+        assert!(s.scene().objects().is_empty(), "undoing the add removes the object");
+        assert!(run(&mut s, "edit.undo", json!({})).is_err(), "there is nothing left to undo");
+    }
+
+    #[test]
+    fn a_new_change_ends_what_redo_could_make_again() {
+        let mut s = Session::new();
+        add(&mut s, "A");
+        run(&mut s, "object.move", json!({"by": [1, 0, 0]})).unwrap();
+        run(&mut s, "edit.undo", json!({})).unwrap();
+        run(&mut s, "object.move", json!({"by": [0, 1, 0]})).unwrap();
+        assert!(run(&mut s, "edit.redo", json!({})).is_err());
+    }
+
+    #[test]
+    fn a_command_that_fails_part_way_changes_nothing_and_leaves_no_step() {
+        let mut s = Session::new();
+        let a = add(&mut s, "A");
+        let b = add(&mut s, "B");
+        let steps = undo_count(&mut s);
+        assert!(run(&mut s, "object.delete", json!({"ids": [b, 999]})).is_err());
+        assert_eq!(s.scene().objects().len(), 2, "a refused delete keeps every object");
+        assert_eq!(undo_count(&mut s), steps, "a refused command makes no undo step");
+        assert!(run(&mut s, "object.scale", json!({"ids": [a], "by": 0})).is_err());
+        assert!(run(&mut s, "object.move", json!({"ids": [a]})).is_err());
+        assert!(run(&mut s, "object.rename", json!({"id": a, "name": "  "})).is_err());
+        assert_eq!(undo_count(&mut s), steps);
+    }
+
+    #[test]
+    fn an_id_is_never_handed_out_again_after_an_undo() {
+        let mut s = Session::new();
+        let first = add(&mut s, "A");
+        run(&mut s, "edit.undo", json!({})).unwrap();
+        let second = add(&mut s, "B");
+        assert_ne!(first, second, "an undone object's id still names it in the journal and in files");
+    }
+
+    #[test]
+    fn a_move_goes_along_the_world_axes_under_a_turned_and_scaled_parent() {
+        let mut s = Session::new();
+        let parent = add(&mut s, "Parent");
+        run(&mut s, "object.setTransform", json!({"id": parent, "rotation": [0, 90, 0], "scale": [2, 2, 2]})).unwrap();
+        let child = add(&mut s, "Child");
+        run(&mut s, "object.parent", json!({"id": child, "parent": parent})).unwrap();
+        let before = world(&s, child);
+        run(&mut s, "object.move", json!({"ids": [child], "by": [1, 0, 0]})).unwrap();
+        let step = world(&s, child) - before;
+        assert!((step - Vec3::X).length() < 1e-4, "the child should move one metre along world X, moved {step}");
+    }
+
+    #[test]
+    fn moving_a_parent_and_its_child_together_moves_the_child_once() {
+        let mut s = Session::new();
+        let parent = add(&mut s, "Parent");
+        let child = add(&mut s, "Child");
+        run(&mut s, "object.parent", json!({"id": child, "parent": parent})).unwrap();
+        run(&mut s, "object.move", json!({"ids": [parent, child], "by": [1, 0, 0]})).unwrap();
+        assert!((world(&s, child) - world(&s, parent)).length() < 1e-5, "the child should stay with its parent");
+    }
+
+    #[test]
+    fn parenting_keeps_the_object_where_it_is_unless_asked_not_to() {
+        let mut s = Session::new();
+        let parent = add(&mut s, "Parent");
+        run(&mut s, "object.setTransform", json!({"id": parent, "translation": [3, 1, 0], "rotation": [0, 45, 0]})).unwrap();
+        let kept = add(&mut s, "Kept");
+        run(&mut s, "object.setTransform", json!({"id": kept, "translation": [0, 0, 2]})).unwrap();
+        let loose = add(&mut s, "Loose");
+        run(&mut s, "object.setTransform", json!({"id": loose, "translation": [0, 0, 2]})).unwrap();
+        let before = world(&s, kept);
+        run(&mut s, "object.parent", json!({"id": kept, "parent": parent})).unwrap();
+        run(&mut s, "object.parent", json!({"id": loose, "parent": parent, "keep": false})).unwrap();
+        assert!((world(&s, kept) - before).length() < 1e-4, "kept should stay put");
+        assert!((world(&s, loose) - before).length() > 0.5, "loose should move with its new parent");
+        run(&mut s, "object.parent", json!({"id": kept, "parent": null})).unwrap();
+        assert!((world(&s, kept) - before).length() < 1e-4, "unparenting keeps it put too");
+    }
+
+    #[test]
+    fn a_rotation_turns_an_object_about_its_own_origin() {
+        let mut s = Session::new();
+        let a = add(&mut s, "A");
+        run(&mut s, "object.setTransform", json!({"id": a, "translation": [3, 0, 0]})).unwrap();
+        let m0 = s.scene().world_matrix(Id::from_raw(a)).unwrap();
+        run(&mut s, "object.rotate", json!({"by": [0, 90, 0]})).unwrap();
+        let m1 = s.scene().world_matrix(Id::from_raw(a)).unwrap();
+        assert!((world(&s, a) - Vec3::new(3.0, 0.0, 0.0)).length() < 1e-4, "its origin stays where it was");
+        assert!((m1.transform_vector3(Vec3::X) - m0.transform_vector3(Vec3::X)).length() > 1.0, "its axes turn");
+    }
+
+    #[test]
+    fn the_selection_follows_adds_deletes_and_select_commands() {
+        let mut s = Session::new();
+        let a = add(&mut s, "A");
+        let b = add(&mut s, "B");
+        let selection = |s: &mut Session| s.call("session.selection", &json!({})).unwrap();
+        assert_eq!(selection(&mut s)["selected"], json!([b]), "a new object is selected on its own");
+        run(&mut s, "object.select", json!({"ids": [a], "extend": true})).unwrap();
+        assert_eq!(selection(&mut s)["active"], json!(a), "the object selected last is active");
+        run(&mut s, "object.selectAll", json!({})).unwrap();
+        assert_eq!(selection(&mut s)["active"], json!(a), "select all keeps the active object");
+        run(&mut s, "object.delete", json!({"id": a})).unwrap();
+        assert_eq!(selection(&mut s)["selected"], json!([b]), "a deleted object leaves the selection");
+        run(&mut s, "object.selectNone", json!({})).unwrap();
+        assert!(run(&mut s, "object.move", json!({"by": [1, 0, 0]})).is_err(), "nothing is selected to move");
+        run(&mut s, "edit.undo", json!({})).unwrap();
+        assert_eq!(selection(&mut s)["selected"].as_array().map(Vec::len), Some(2), "undo brings the selection back with the object");
+    }
+}
+
 mod views {
     use serde_json::{Value, json};
 

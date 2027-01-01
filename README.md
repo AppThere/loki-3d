@@ -8,8 +8,8 @@ The build plan, with its phases, is here: [Loki 3D: build plan for an open 3D su
 
 ## Where it stands
 
-Phase 0 of the plan is under way. The 3D view draws and orbits on the desktop, and on Android it draws straight onto
-a window surface of its own.
+Phase 0 of the plan is done and phase 1 is under way. The 3D view draws and orbits on the desktop, and on Android it
+draws straight onto a window surface of its own.
 
 - `l3d-core` holds the scene: objects with ids, names, transforms and parents. Objects are empties or meshes.
 - `l3d-mesh` holds triangle meshes. So far it makes icospheres, up to 1.3 million triangles for the plan's speed test.
@@ -17,8 +17,10 @@ a window surface of its own.
   draws off screen and reads the pixels back, the plan's desktop path, or onto a window surface, Android's path.
 - `l3d-modifiers` smooths a polygon cage with Catmull-Clark subdivision through Pixar's OpenSubdiv. The rest of the
   modifier stack comes in phase 2.
-- `l3d-engine` holds the session and its commands: add an empty, a sphere or a smooth cube, delete, the five modes, and the view's
-  commands (frame all, orbit, zoom, pan, pen test). Only Object mode is built; the others are refused with the reason,
+- `l3d-engine` holds the session and its commands: add an empty, a sphere or a smooth cube, delete, select, move,
+  rotate, scale, set a transform, rename, parent (keeping the object where it is in the world, unless asked not to),
+  undo and redo, the five modes, and the view's commands (frame all, orbit, zoom, pan, pen test). Each command that
+  changes the document is one undo step, and one that fails changes nothing. Only Object mode is built; the others are refused with the reason,
   so no tool pretends to work. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
 - The window (`loki-3d/`) shows the view with the mode rail, an outliner and a status bar that gives the frame time,

@@ -1,6 +1,6 @@
 //! The command registry: every action a menu, a tool, a shortcut, the CLI or an agent can take.
 
-use l3d_core::Id;
+use l3d_core::{EulerRot, Id, Mat4, Quat, Transform, Vec3};
 use l3d_mesh::TriMesh;
 use serde_json::{Value, json};
 
@@ -17,6 +17,9 @@ pub struct CommandSpec {
     pub params: &'static str,
     /// `Ok` when it can run now, or why not.
     pub enabled: fn(&Session) -> Result<(), String>,
+    /// The label of the undo step it makes, as the Edit menu names it, or `None` for a command that leaves the
+    /// document as it was (modes, the view, undo and redo themselves).
+    pub undo: Option<&'static str>,
     pub run: fn(&mut Session, &Value) -> Result<Value, String>,
 }
 
@@ -30,6 +33,7 @@ impl CommandSpec {
             "menu": self.menu,
             "shortcut": self.shortcut,
             "params": self.params,
+            "undoable": self.undo.is_some(),
             "enabled": enabled.is_ok(),
             "disabled_reason": enabled.err(),
         })
@@ -49,6 +53,113 @@ fn switch(session: &mut Session, mode: Mode) -> Result<Value, String> {
     Ok(json!({"mode": mode.name()}))
 }
 
+/// The objects a command acts on: its `ids`, or the selection when it names none.
+fn targets(s: &Session, params: &Value) -> Result<Vec<Id>, String> {
+    let ids = match params.get("ids") {
+        Some(v) => ids_list(s, v)?,
+        None => s.selection.clone(),
+    };
+    if ids.is_empty() {
+        return Err("nothing is selected".to_owned());
+    }
+    Ok(ids)
+}
+
+/// A JSON array of object ids, each of which must name an object.
+fn ids_list(s: &Session, value: &Value) -> Result<Vec<Id>, String> {
+    let list = value.as_array().ok_or("ids must be an array of object ids")?;
+    let mut out = Vec::with_capacity(list.len());
+    for v in list {
+        let id = v.as_u64().map(Id::from_raw).ok_or("ids must be an array of object ids")?;
+        if s.scene.get(id).is_none() {
+            return Err(format!("there is no object {}", id.get()));
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// The objects of `ids` that have no ancestor in `ids`: moving a parent already moves its children.
+fn outermost(s: &Session, ids: &[Id]) -> Vec<Id> {
+    let within = |id: Id| {
+        let mut at = s.scene.get(id).and_then(|o| o.parent);
+        let mut steps = 0;
+        while let Some(p) = at {
+            if ids.contains(&p) {
+                return true;
+            }
+            steps += 1;
+            if steps > s.scene.objects().len() {
+                break;
+            }
+            at = s.scene.get(p).and_then(|o| o.parent);
+        }
+        false
+    };
+    ids.iter().copied().filter(|id| !within(*id)).collect()
+}
+
+/// The matrix of the object's parent in the world, or the identity at the top of the scene. A parent scaled to
+/// nothing on some axis can't be undone, so children of one can't be placed in the world.
+fn parent_matrix(s: &Session, id: Id) -> Result<Mat4, String> {
+    let object = s.scene.get(id).ok_or_else(|| format!("there is no object {}", id.get()))?;
+    let Some(parent) = object.parent else { return Ok(Mat4::IDENTITY) };
+    let m = s.scene.world_matrix(parent).ok_or_else(|| format!("there is no object {}", parent.get()))?;
+    if m.determinant().abs() < 1e-12 || !m.is_finite() {
+        return Err(format!("{} can't be placed in the world because its parent is scaled to nothing", object.name));
+    }
+    Ok(m)
+}
+
+fn transform_of(s: &Session, id: Id) -> Result<Transform, String> {
+    s.scene.get(id).map(|o| o.transform).ok_or_else(|| format!("there is no object {}", id.get()))
+}
+
+/// Sets a transform once it is a real one: a change that would leave a number that isn't finite is refused.
+fn set(s: &mut Session, id: Id, t: Transform) -> Result<(), String> {
+    if !(t.translation.is_finite() && t.rotation.is_finite() && t.scale.is_finite()) {
+        return Err("that change would put the object out of reach".to_owned());
+    }
+    s.scene.set_transform(id, Transform { rotation: t.rotation.normalize(), ..t }).map_err(|e| e.to_string())
+}
+
+/// A matrix as a transform: moved, turned and scaled, as far as a matrix with no shear can say.
+fn decompose(m: Mat4) -> Result<Transform, String> {
+    let (scale, rotation, translation) = m.to_scale_rotation_translation();
+    let t = Transform { translation, rotation, scale };
+    if !(translation.is_finite() && rotation.is_finite() && scale.is_finite()) {
+        return Err("that change would put the object out of reach".to_owned());
+    }
+    Ok(t)
+}
+
+/// Degrees about X, then Y, then Z, as a rotation.
+fn euler(degrees: Vec3) -> Quat {
+    Quat::from_euler(EulerRot::XYZ, degrees.x.to_radians(), degrees.y.to_radians(), degrees.z.to_radians())
+}
+
+/// A transform as the command interface shows it: the rotation in degrees about X, then Y, then Z.
+pub(crate) fn transform_json(t: &Transform) -> Value {
+    let (x, y, z) = t.rotation.to_euler(EulerRot::XYZ);
+    json!({
+        "translation": t.translation.to_array(),
+        "rotation": [x.to_degrees(), y.to_degrees(), z.to_degrees()],
+        "scale": t.scale.to_array(),
+    })
+}
+
+/// `[x, y, z]` under `key`, if given; every part must be a finite number.
+fn vec3_param(params: &Value, key: &str) -> Result<Option<Vec3>, String> {
+    let Some(v) = params.get(key) else { return Ok(None) };
+    let parts: Vec<f32> = v.as_array().into_iter().flatten().filter_map(Value::as_f64).map(|n| n as f32).collect();
+    match parts[..] {
+        [x, y, z] if v.as_array().map(Vec::len) == Some(3) && [x, y, z].iter().all(|n| n.is_finite()) => Ok(Some(Vec3::new(x, y, z))),
+        _ => Err(format!("{key} must be three numbers, as [x, y, z]")),
+    }
+}
+
 fn id_param(params: &Value) -> Result<Id, String> {
     params.get("id").and_then(Value::as_u64).map(Id::from_raw).ok_or_else(|| "needs an object \"id\"".to_owned())
 }
@@ -56,12 +167,33 @@ fn id_param(params: &Value) -> Result<Id, String> {
 /// Every command, in menu order.
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        id: "edit.undo",
+        label: "Undo",
+        menu: "Edit/Undo",
+        shortcut: "Ctrl+Z",
+        params: "",
+        enabled: |s| if s.history.undo_labels().is_empty() { Err("there is nothing to undo".to_owned()) } else { Ok(()) },
+        undo: None,
+        run: |s, _| Ok(json!({"undid": s.undo()?})),
+    },
+    CommandSpec {
+        id: "edit.redo",
+        label: "Redo",
+        menu: "Edit/Redo",
+        shortcut: "Ctrl+Shift+Z",
+        params: "",
+        enabled: |s| if s.history.redo_labels().is_empty() { Err("there is nothing to redo".to_owned()) } else { Ok(()) },
+        undo: None,
+        run: |s, _| Ok(json!({"redid": s.redo()?})),
+    },
+    CommandSpec {
         id: "mode.object",
         label: "Object mode",
         menu: "Mode/Object",
         shortcut: "",
         params: "",
         enabled: always,
+        undo: None,
         run: |s, _| switch(s, Mode::Object),
     },
     CommandSpec {
@@ -71,6 +203,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "",
         enabled: |_| not_built("Edit mode"),
+        undo: None,
         run: |s, _| switch(s, Mode::Edit),
     },
     CommandSpec {
@@ -80,6 +213,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "",
         enabled: |_| not_built("Sculpt mode"),
+        undo: None,
         run: |s, _| switch(s, Mode::Sculpt),
     },
     CommandSpec {
@@ -89,6 +223,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "",
         enabled: |_| not_built("Paint mode"),
+        undo: None,
         run: |s, _| switch(s, Mode::Paint),
     },
     CommandSpec {
@@ -98,6 +233,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "",
         enabled: |_| not_built("Pose mode"),
+        undo: None,
         run: |s, _| switch(s, Mode::Pose),
     },
     CommandSpec {
@@ -107,6 +243,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "name: string (optional)",
         enabled: always,
+        undo: Some("Add empty"),
         run: |s, p| {
             let id = s.add_empty(p.get("name").and_then(Value::as_str));
             Ok(json!({"id": id.get()}))
@@ -114,15 +251,21 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "object.delete",
-        label: "Delete object",
+        label: "Delete",
         menu: "Object/Delete",
         shortcut: "Delete",
-        params: "id: integer",
+        params: "id: integer (optional); ids: array of integer (optional; the selection when both are left out)",
         enabled: |s| if s.scene.objects().is_empty() { Err("there are no objects".to_owned()) } else { Ok(()) },
+        undo: Some("Delete"),
         run: |s, p| {
-            let id = id_param(p)?;
-            s.delete(id)?;
-            Ok(json!({"deleted": id.get()}))
+            let ids = match p.get("id") {
+                Some(_) => vec![id_param(p)?],
+                None => targets(s, p)?,
+            };
+            for id in &ids {
+                s.delete(*id)?;
+            }
+            Ok(json!({"deleted": ids.iter().map(|id| id.get()).collect::<Vec<_>>()}))
         },
     },
     CommandSpec {
@@ -132,6 +275,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "detail: integer 0..8 (optional, 5); radius: number (optional, 1); name: string (optional)",
         enabled: always,
+        undo: Some("Add sphere"),
         run: |s, p| {
             let detail = match p.get("detail") {
                 None => 5,
@@ -155,6 +299,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "level: integer 0..6 (optional, 2); size: number (optional, 2); name: string (optional)",
         enabled: always,
+        undo: Some("Add smooth cube"),
         run: |s, p| {
             let level = match p.get("level") {
                 None => 2,
@@ -172,12 +317,193 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "object.select",
+        label: "Select",
+        menu: "Select/Objects",
+        shortcut: "",
+        params: "ids: array of integer; extend: boolean (optional, false: adds to the selection instead of replacing it)",
+        enabled: always,
+        undo: None,
+        run: |s, p| {
+            let ids = ids_list(s, p.get("ids").ok_or("needs the \"ids\" to select")?)?;
+            if !p.get("extend").and_then(Value::as_bool).unwrap_or(false) {
+                s.selection.clear();
+            }
+            for id in ids {
+                s.selection.retain(|x| *x != id);
+                s.selection.push(id);
+            }
+            Ok(s.selection_json())
+        },
+    },
+    CommandSpec {
+        id: "object.selectAll",
+        label: "Select all",
+        menu: "Select/All",
+        shortcut: "Ctrl+A",
+        params: "",
+        enabled: always,
+        undo: None,
+        run: |s, _| {
+            let active = s.selection.last().copied();
+            s.selection = s.scene.objects().iter().map(|o| o.id).filter(|id| Some(*id) != active).chain(active).collect();
+            Ok(s.selection_json())
+        },
+    },
+    CommandSpec {
+        id: "object.selectNone",
+        label: "Select none",
+        menu: "Select/None",
+        shortcut: "Alt+A",
+        params: "",
+        enabled: always,
+        undo: None,
+        run: |s, _| {
+            s.selection.clear();
+            Ok(s.selection_json())
+        },
+    },
+    CommandSpec {
+        id: "object.move",
+        label: "Move",
+        menu: "Object/Transform/Move",
+        shortcut: "",
+        params: "by: [number, number, number] (metres, along the world's axes); ids: array of integer (optional, the selection)",
+        enabled: always,
+        undo: Some("Move"),
+        run: |s, p| {
+            let by = vec3_param(p, "by")?.ok_or("needs \"by\": how far to move, as [x, y, z]")?;
+            for id in outermost(s, &targets(s, p)?) {
+                let parent = parent_matrix(s, id)?;
+                let mut t = transform_of(s, id)?;
+                t.translation += parent.inverse().transform_vector3(by);
+                set(s, id, t)?;
+            }
+            Ok(json!({}))
+        },
+    },
+    CommandSpec {
+        id: "object.rotate",
+        label: "Rotate",
+        menu: "Object/Transform/Rotate",
+        shortcut: "",
+        params: "by: [number, number, number] (degrees about the world's X, then Y, then Z axis, around each object's own origin); ids: array of integer (optional, the selection)",
+        enabled: always,
+        undo: Some("Rotate"),
+        run: |s, p| {
+            let by = vec3_param(p, "by")?.ok_or("needs \"by\": how far to turn, as [x, y, z] in degrees")?;
+            let turn = euler(by);
+            for id in outermost(s, &targets(s, p)?) {
+                let parent = parent_matrix(s, id)?;
+                let world = s.scene.world_matrix(id).ok_or_else(|| format!("there is no object {}", id.get()))?;
+                let origin = world.transform_point3(Vec3::ZERO);
+                let turned = Mat4::from_translation(origin) * Mat4::from_quat(turn) * Mat4::from_translation(-origin) * world;
+                let mut t = transform_of(s, id)?;
+                t.rotation = decompose(parent.inverse() * turned)?.rotation;
+                set(s, id, t)?;
+            }
+            Ok(json!({}))
+        },
+    },
+    CommandSpec {
+        id: "object.scale",
+        label: "Scale",
+        menu: "Object/Transform/Scale",
+        shortcut: "",
+        params: "by: number or [number, number, number] (a factor on each object's own axes; not 0); ids: array of integer (optional, the selection)",
+        enabled: always,
+        undo: Some("Scale"),
+        run: |s, p| {
+            let by = match p.get("by") {
+                Some(Value::Number(n)) => n.as_f64().map(|f| Vec3::splat(f as f32)),
+                Some(_) => vec3_param(p, "by")?,
+                None => None,
+            }
+            .filter(|v| v.is_finite())
+            .ok_or("needs \"by\": a factor, or one for each axis as [x, y, z]")?;
+            if by.x == 0.0 || by.y == 0.0 || by.z == 0.0 {
+                return Err("a scale factor of 0 would flatten the object for good; use a small number instead".to_owned());
+            }
+            for id in outermost(s, &targets(s, p)?) {
+                let mut t = transform_of(s, id)?;
+                t.scale *= by;
+                set(s, id, t)?;
+            }
+            Ok(json!({}))
+        },
+    },
+    CommandSpec {
+        id: "object.setTransform",
+        label: "Set transform",
+        menu: "Object/Transform/Set",
+        shortcut: "",
+        params: "id: integer; translation: [number, number, number] (optional); rotation: [number, number, number] (degrees about X, then Y, then Z; optional); scale: [number, number, number] (optional); all relative to the parent",
+        enabled: always,
+        undo: Some("Set transform"),
+        run: |s, p| {
+            let id = id_param(p)?;
+            let mut t = transform_of(s, id)?;
+            let (translation, rotation, scale) = (vec3_param(p, "translation")?, vec3_param(p, "rotation")?, vec3_param(p, "scale")?);
+            if translation.is_none() && rotation.is_none() && scale.is_none() {
+                return Err("needs a \"translation\", \"rotation\" or \"scale\" to set".to_owned());
+            }
+            if scale.is_some_and(|v| v.x == 0.0 || v.y == 0.0 || v.z == 0.0) {
+                return Err("a scale of 0 would flatten the object for good; use a small number instead".to_owned());
+            }
+            t.translation = translation.unwrap_or(t.translation);
+            t.rotation = rotation.map_or(t.rotation, euler);
+            t.scale = scale.unwrap_or(t.scale);
+            set(s, id, t)?;
+            Ok(transform_json(&t))
+        },
+    },
+    CommandSpec {
+        id: "object.rename",
+        label: "Rename",
+        menu: "Object/Rename",
+        shortcut: "F2",
+        params: "id: integer; name: string",
+        enabled: always,
+        undo: Some("Rename"),
+        run: |s, p| {
+            let id = id_param(p)?;
+            let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or("needs a \"name\" that isn't blank")?;
+            s.scene.rename(id, name).map_err(|e| e.to_string())?;
+            Ok(json!({"name": name}))
+        },
+    },
+    CommandSpec {
+        id: "object.parent",
+        label: "Parent",
+        menu: "Object/Parent",
+        shortcut: "",
+        params: "id: integer; parent: integer or null (null moves it to the top of the scene); keep: boolean (optional, true: it stays where it is in the world)",
+        enabled: always,
+        undo: Some("Parent"),
+        run: |s, p| {
+            let id = id_param(p)?;
+            let parent = match p.get("parent") {
+                Some(Value::Null) => None,
+                Some(v) => Some(v.as_u64().map(Id::from_raw).ok_or("parent must be an object id or null")?),
+                None => return Err("needs a \"parent\": an object id, or null for the top of the scene".to_owned()),
+            };
+            let world = s.scene.world_matrix(id).ok_or_else(|| format!("there is no object {}", id.get()))?;
+            s.scene.set_parent(id, parent).map_err(|e| e.to_string())?;
+            if p.get("keep").and_then(Value::as_bool).unwrap_or(true) {
+                let t = decompose(parent_matrix(s, id)?.inverse() * world)?;
+                set(s, id, t)?;
+            }
+            Ok(json!({}))
+        },
+    },
+    CommandSpec {
         id: "view.frameAll",
         label: "Frame all",
         menu: "View/Frame all",
         shortcut: "Home",
         params: "",
         enabled: has_view,
+        undo: None,
         run: |s, _| {
             s.active_view()?.with(|v| v.frame_all());
             Ok(json!({}))
@@ -190,6 +516,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "yaw: number (degrees, optional); pitch: number (degrees, optional)",
         enabled: has_view,
+        undo: None,
         run: |s, p| {
             let yaw = number(p, "yaw", 0.0)?;
             let pitch = number(p, "pitch", 0.0)?;
@@ -207,6 +534,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "factor: number (above 1 zooms in)",
         enabled: has_view,
+        undo: None,
         run: |s, p| {
             let factor = number(p, "factor", 1.0)?;
             if factor <= 0.0 {
@@ -226,6 +554,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "x: number (points, optional); y: number (points, optional)",
         enabled: has_view,
+        undo: None,
         run: |s, p| {
             let x = number(p, "x", 0.0)?;
             let y = number(p, "y", 0.0)?;
@@ -240,6 +569,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "on: boolean (optional; toggles when left out)",
         enabled: has_view,
+        undo: None,
         run: |s, p| {
             let on = p.get("on").and_then(Value::as_bool);
             let now = s.active_view()?.with(|v| {
@@ -257,6 +587,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         params: "",
         enabled: has_view,
+        undo: None,
         run: |s, _| {
             s.active_view()?.with(|v| v.clear_strokes());
             Ok(json!({}))

@@ -110,6 +110,24 @@ impl Scene {
         Ok(())
     }
 
+    /// Moves, turns or scales an object relative to its parent.
+    pub fn set_transform(&mut self, id: Id, transform: Transform) -> Result<(), SceneError> {
+        self.get_mut(id).ok_or(SceneError::NoSuchObject(id))?.transform = transform;
+        Ok(())
+    }
+
+    /// Gives an object a new name.
+    pub fn rename(&mut self, id: Id, name: impl Into<String>) -> Result<(), SceneError> {
+        self.get_mut(id).ok_or(SceneError::NoSuchObject(id))?.name = name.into();
+        Ok(())
+    }
+
+    /// Makes sure this scene hands out no id that `other` has handed out, when an older copy of a document takes the
+    /// place of a newer one (an undo), so that an id still never names two things.
+    pub fn reserve_ids_of(&mut self, other: &Scene) {
+        self.ids.reserve(Id(other.ids.next));
+    }
+
     /// Removes an object. Its children move up to its parent and keep their local transforms.
     pub fn remove(&mut self, id: Id) -> Result<Object, SceneError> {
         let at = self.objects.iter().position(|o| o.id == id).ok_or(SceneError::NoSuchObject(id))?;

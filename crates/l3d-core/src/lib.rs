@@ -3,7 +3,7 @@
 //! Conventions, the same as glTF's and Godot's so that export needs no conversion: the Y axis points up, one unit is
 //! one metre, and rotations are unit quaternions.
 
-pub use glam::{Mat4, Quat, Vec3};
+pub use glam::{EulerRot, Mat4, Quat, Vec3};
 
 mod scene;
 
