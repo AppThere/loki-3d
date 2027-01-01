@@ -1,0 +1,5 @@
+# Pixar's own USD library, as a Python wheel (TOST-1.0), for scripts/interop/check_usd.py. The hashes are its Linux
+# x86-64 wheels for Python 3.12 (the Python on CI's Ubuntu 24.04 runner) and 3.13.
+usd-core==26.11 \
+    --hash=sha256:c412fa1d2a5dd0c7bc65484ffe34add8f3fc7b03510867e7e019bcaf06b76177 \
+    --hash=sha256:da42ec136033a69975655b44c65c75c6a494ddc8f1e6a52d57cb7cd2dc4603a8

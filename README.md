@@ -45,7 +45,10 @@ a window surface of its own.
   the TOST licence, whose notice (`third-party/NOTICE.txt` in the crate) a release has to ship.
 - The other crates are empty stubs that name the phase of the plan that fills them.
 
-Still to come in phase 0: checking the files in Godot and usdview, in CI.
+- `scripts/interop.sh` opens files Loki 3D wrote in other programs: USD in Pixar's own USD library, the one usdview
+  reads files with, and GLB in Godot's glTF importer. It downloads both at pinned versions, checked against their
+  hashes, so it isn't part of `scripts/check.sh`; CI runs it (`.github/workflows/interop.yml`) when the file code
+  changes.
 
 ## Layout
 

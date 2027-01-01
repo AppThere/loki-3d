@@ -1,0 +1,47 @@
+name: Interop
+
+# Opens the files Loki 3D writes in other programs: USD in Pixar's own USD library and glTF in Godot
+# (scripts/interop.sh), through the suite's shared gate workflow. It downloads both, so it runs only when the file code,
+# its dependencies or the check itself change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/l3d-io/**
+      - crates/l3d-mesh/**
+      - crates/l3d-core/**
+      - Cargo.lock
+      - scripts/interop.sh
+      - scripts/interop/**
+      - .github/workflows/interop.yml
+  pull_request:
+    paths:
+      - crates/l3d-io/**
+      - crates/l3d-mesh/**
+      - crates/l3d-core/**
+      - Cargo.lock
+      - scripts/interop.sh
+      - scripts/interop/**
+      - .github/workflows/interop.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a PR branch cancels its older run; every push to main runs to the end.
+concurrency:
+  group: interop-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  interop:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      # Its own dependency-cache entry: the `gate` one is ci.yml's.
+      cache-name: interop
+      craft-fonts-ref: ""
+      targets: ""
+      tools: ""
+      packages: pkg-config python3-venv unzip
+      command: scripts/interop.sh
+      timeout-minutes: 30
