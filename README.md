@@ -50,7 +50,8 @@ draws straight onto a window surface of its own.
   `modifier.list`, and the Modifiers part of Properties). Mirror copies the mesh across the planes through its origin
   that are turned on, joining the halves where vertices lie on a plane, so half a model can be built and seen whole.
   Array repeats the mesh a number of times, each copy shifted by a share of the mesh's size and a further distance,
-  and can join copies where their vertices meet, for rails, stairs and chains. Applying the top modifier makes its result the mesh's own polygons. A project keeps each stack. It also holds the view's gestures, so every platform moves the camera the same way:
+  and can join copies where their vertices meet, for rails, stairs and chains. Subdivision smooths the mesh with
+  Catmull-Clark through OpenSubdiv, up to six times, so a rough cage draws as a rounded shape. Applying the top modifier makes its result the mesh's own polygons. A project keeps each stack. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;
   `view.pick` does the same for a point given by number. Selected meshes are tinted and their bounds outlined, and

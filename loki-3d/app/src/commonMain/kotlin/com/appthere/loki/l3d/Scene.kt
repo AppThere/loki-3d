@@ -44,7 +44,7 @@ data class SceneObject(
 /**
  * One modifier of a mesh's stack, as `modifier.list` gives it. A mirror copies the mesh across the planes through
  * its origin that [axes] turns on (X, Y, Z). An array repeats it [count] times, each copy shifted by [relative] times
- * the mesh's size plus [constant]. [merge] joins the pieces where they meet.
+ * the mesh's size plus [constant]. [merge] joins the pieces where they meet. A subdivision smooths it [level] times.
  */
 data class MeshModifier(
     val type: String,
@@ -55,6 +55,7 @@ data class MeshModifier(
     val count: Long = 2,
     val relative: List<Double> = listOf(1.0, 0.0, 0.0),
     val constant: List<Double> = listOf(0.0, 0.0, 0.0),
+    val level: Long = 0,
 )
 
 /** What `viewport.stats` says about a 3D view. */
@@ -187,6 +188,7 @@ private fun JsonElement.modifier(): MeshModifier? {
         count = m["count"]?.jsonPrimitive?.longOrNull ?: 1,
         relative = m["relative"].vec3(0.0),
         constant = m["constant"].vec3(0.0),
+        level = m["level"]?.jsonPrimitive?.longOrNull ?: 0,
     )
 }
 

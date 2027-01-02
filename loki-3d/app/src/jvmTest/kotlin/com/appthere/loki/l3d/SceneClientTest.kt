@@ -94,4 +94,17 @@ class SceneClientTest {
             assertEquals((cube.triangles ?: 0) * 3, c.read().objects.single().triangles)
         }
     }
+
+    @Test
+    fun aSubdivisionShowsItsLevelAndDrawsMoreTriangles() {
+        val engine = assertNotNull(openEngine(), "the engine library did not load")
+        SceneClient(engine).use { c ->
+            c.execute("object.addCube")
+            val cube = c.read().objects.single()
+            c.execute("modifier.add", paramsJson(mapOf("id" to cube.id, "type" to "subdivision", "settings" to mapOf("level" to 1))))
+            val smooth = c.read().objects.single()
+            assertEquals(1L, smooth.modifiers.single().level)
+            assertTrue((smooth.triangles ?: 0) > (cube.triangles ?: 0), "the smoothed cube has more triangles")
+        }
+    }
 }

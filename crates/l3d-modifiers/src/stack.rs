@@ -21,6 +21,21 @@ pub struct Modifier {
 pub enum ModifierKind {
     Mirror(Mirror),
     Array(Array),
+    Subdivision(Subdivision),
+}
+
+/// Subdivision: smooths the mesh with Catmull-Clark, `level` times, through OpenSubdiv. Each level splits every face
+/// into four-sided ones and pulls the points toward a smooth surface, so a rough cage draws as a rounded shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Subdivision {
+    /// How many times to subdivide, from 0 (the cage as it is) to [`crate::MAX_SUBDIVISION_LEVEL`].
+    pub level: u32,
+}
+
+impl Default for Subdivision {
+    fn default() -> Self {
+        Self { level: 2 }
+    }
 }
 
 /// The most copies an array makes.
@@ -77,11 +92,13 @@ impl Modifier {
         let kind = match kind {
             "mirror" => ModifierKind::Mirror(Mirror::default()),
             "array" => ModifierKind::Array(Array::default()),
-            other => return Err(format!("there is no {other:?} modifier; the modifiers so far: mirror, array")),
+            "subdivision" => ModifierKind::Subdivision(Subdivision::default()),
+            other => return Err(format!("there is no {other:?} modifier; the modifiers so far: mirror, array, subdivision")),
         };
         let name = match kind {
             ModifierKind::Mirror(_) => "Mirror",
             ModifierKind::Array(_) => "Array",
+            ModifierKind::Subdivision(_) => "Subdivision",
         };
         Ok(Self { name: name.to_owned(), enabled: true, kind })
     }
@@ -91,6 +108,7 @@ impl Modifier {
         match self.kind {
             ModifierKind::Mirror(_) => "mirror",
             ModifierKind::Array(_) => "array",
+            ModifierKind::Subdivision(_) => "subdivision",
         }
     }
 
@@ -102,6 +120,7 @@ impl Modifier {
             ModifierKind::Array(a) => {
                 json!({"count": a.count, "relative": a.relative, "constant": a.constant, "merge": a.merge, "distance": a.distance})
             }
+            ModifierKind::Subdivision(d) => json!({"level": d.level}),
         };
         if let (Some(fields), Value::Object(settings)) = (out.as_object_mut(), settings) {
             fields.extend(settings);
@@ -156,6 +175,13 @@ impl Modifier {
                         .filter(|n| (1..=MAX_ARRAY_COUNT).contains(n))
                         .ok_or_else(|| format!("count must be a whole number from 1 to {MAX_ARRAY_COUNT}"))?;
                 }
+                ("level", ModifierKind::Subdivision(d)) => {
+                    d.level = value
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|n| *n <= crate::MAX_SUBDIVISION_LEVEL)
+                        .ok_or_else(|| format!("level must be a whole number from 0 to {}", crate::MAX_SUBDIVISION_LEVEL))?;
+                }
                 ("relative", ModifierKind::Array(a)) => a.relative = vec3(value, "relative")?,
                 ("constant", ModifierKind::Array(a)) => a.constant = vec3(value, "constant")?,
                 ("type", _) => return Err("a modifier's type can't change; remove it and add another".to_owned()),
@@ -171,6 +197,7 @@ impl Modifier {
         match &self.kind {
             ModifierKind::Mirror(m) => mirror(mesh, m),
             ModifierKind::Array(a) => array(mesh, a),
+            ModifierKind::Subdivision(d) => subdivision(mesh, d),
         }
     }
 }
@@ -329,4 +356,28 @@ impl Grid {
 fn key(p: Vec3, cell: f32) -> (i64, i64, i64) {
     let c = |v: f32| (f64::from(v) / f64::from(cell)).floor() as i64;
     (c(p.x), c(p.y), c(p.z))
+}
+
+/// The mesh smoothed `settings.level` times with Catmull-Clark. A mesh with no faces, and level 0, come back as they
+/// are. Edges that belong to no face are left out of the result.
+pub fn subdivision(mesh: &EditMesh, settings: &Subdivision) -> Result<EditMesh, String> {
+    let (points, faces) = mesh.to_polygons();
+    if settings.level == 0 || faces.is_empty() {
+        return EditMesh::from_polygons(&points, &faces);
+    }
+    let cage = crate::PolyMesh {
+        positions: points,
+        face_sizes: faces.iter().map(|f| f.len() as u32).collect(),
+        face_indices: faces.concat(),
+        creases: Vec::new(),
+    };
+    let smooth = crate::subdivide(&cage, settings.level)?;
+    let mut faces = Vec::with_capacity(smooth.face_sizes.len());
+    let mut at = 0usize;
+    for &size in &smooth.face_sizes {
+        let face = smooth.face_indices.get(at..at + size as usize).ok_or("the smoothed mesh's faces run past its index list")?;
+        faces.push(face.to_vec());
+        at += size as usize;
+    }
+    EditMesh::from_polygons(&smooth.positions, &faces)
 }

@@ -1212,3 +1212,19 @@ fn an_array_repeats_a_cube_and_its_count_can_change_and_be_undone() {
     assert_eq!(s.meshes[&cube].triangle_count(), one * 3);
     assert_eq!(s.call("modifier.list", &json!({})).unwrap()["modifiers"][0]["count"], 3);
 }
+
+#[test]
+fn a_subdivision_modifier_smooths_a_cube_without_changing_the_cage_edit_mode_shows() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    let cube = *s.selection.last().unwrap();
+    let rough = s.meshes[&cube].triangle_count();
+    s.execute("modifier.add", &json!({"type": "subdivision"})).unwrap();
+    let smooth = s.meshes[&cube].triangle_count();
+    assert!(smooth > rough, "the view draws the smoothed shape");
+    s.execute("modifier.set", &json!({"index": 0, "settings": {"level": 3}})).unwrap();
+    assert!(s.meshes[&cube].triangle_count() > smooth, "a higher level is finer");
+    assert!(s.execute("modifier.set", &json!({"index": 0, "settings": {"level": 7}})).is_err());
+    s.execute("mode.edit", &json!({})).unwrap();
+    assert_eq!(edit(&mut s)["faces"], 6, "Edit mode still edits the cube's six faces");
+}
