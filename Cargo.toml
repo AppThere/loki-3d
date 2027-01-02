@@ -40,6 +40,9 @@ openusd = "0.9"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Vertex and uniform data handed to wgpu as bytes.
 bytemuck = { version = "1", features = ["derive"] }
+# Arenas for the editable mesh: an id of a deleted element is never taken for a new one. Zlib, and wgpu already
+# builds it, so it adds no crate.
+slotmap = "1.1"
 # Waits on wgpu's futures (adapter, device, buffer mapping), which finish at once on the native backends.
 pollster = "0.4"
 
