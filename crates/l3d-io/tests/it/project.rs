@@ -19,6 +19,7 @@ fn object(id: u64, name: &str, parent: Option<u64>, transform: Transform, mesh: 
         transform,
         source: None,
         mesh: mesh.map(Arc::new),
+        polygons: None,
     }
 }
 
@@ -97,6 +98,7 @@ fn a_project_opened_from_a_rigged_gltf_still_writes_its_skin() {
             transform: o.transform,
             source: Some(o.source),
             mesh: o.mesh.clone().map(Arc::new),
+            polygons: None,
         })
         .collect();
     let bytes = write(&objects, objects.len() as u64, &original.carried, "test").unwrap();
@@ -159,4 +161,38 @@ fn no_damaged_project_makes_the_reader_panic() {
     for bad in [r#"{"format":"loki3d","version":1,"objects":[{"id":1,"kind":"mesh","mesh":"nowhere","rotation":[0,0,0,0]}]}"#, "[]", "{}"] {
         let _ = read(&pack(&[("document.json".to_owned(), bad.as_bytes().to_vec())]).unwrap());
     }
+}
+
+#[test]
+fn polygons_come_back_as_polygons() {
+    let torus = l3d_mesh::shapes::torus(1.0, 0.3, 12, 8).unwrap();
+    let (triangles, _) = torus.to_tri_mesh();
+    let mut ring = object(2, "Ring", None, Transform::IDENTITY, Some(triangles));
+    ring.polygons = Some(Arc::new(torus.clone()));
+    let bytes = write(&[ring], 2, &Carried::default(), "test").unwrap();
+    let (project, warnings) = read(&bytes).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let back = project.objects[0].polygons.as_ref().expect("the polygons were dropped");
+    assert_eq!((back.vert_count(), back.edge_count(), back.face_count()), (torus.vert_count(), torus.edge_count(), torus.face_count()));
+    assert!(back.faces().all(|f| back.face_len(f) == Some(4)), "the quads came back as something else");
+}
+
+#[test]
+fn damaged_polygons_fall_back_to_the_triangles() {
+    let cube = l3d_mesh::shapes::cube(2.0).unwrap();
+    let (triangles, _) = cube.to_tri_mesh();
+    let mut box_ = object(1, "Box", None, Transform::IDENTITY, Some(triangles));
+    box_.polygons = Some(Arc::new(cube));
+    let bytes = write(&[box_], 1, &Carried::default(), "test").unwrap();
+    // The package with its polygons cut short.
+    let mut parts = entries(&bytes).unwrap();
+    for (name, data) in &mut parts {
+        if name.starts_with("polygons/") {
+            data.truncate(data.len() - 3);
+        }
+    }
+    let (project, warnings) = read(&pack(&parts).unwrap()).unwrap();
+    assert!(project.objects[0].polygons.is_none());
+    assert!(project.objects[0].mesh.is_some(), "the triangles should still be there");
+    assert!(warnings.iter().any(|w| w.contains("Box") && w.contains("polygons")), "{warnings:?}");
 }

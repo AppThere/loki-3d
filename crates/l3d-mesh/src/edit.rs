@@ -349,6 +349,19 @@ impl EditMesh {
         (!points.is_empty()).then(|| points.iter().sum::<Vec3>() / points.len() as f32)
     }
 
+    /// The mesh as plain polygons: its points, and each face's corners as indices into them, for files and for
+    /// [`from_polygons`](Self::from_polygons) to build again. Vertices on no face are kept; loose edges are not.
+    pub fn to_polygons(&self) -> (Vec<Vec3>, Vec<Vec<u32>>) {
+        let mut index = slotmap::SecondaryMap::with_capacity(self.verts.len());
+        let mut points = Vec::with_capacity(self.verts.len());
+        for (v, vert) in &self.verts {
+            index.insert(v, points.len() as u32);
+            points.push(vert.position);
+        }
+        let faces = self.faces.keys().map(|f| self.face_verts(f).into_iter().filter_map(|v| index.get(v).copied()).collect()).collect();
+        (points, faces)
+    }
+
     /// The mesh as triangles to draw, each face flat-shaded with its own normal, and the face each triangle came
     /// from. A face with more than three sides is cut into triangles by ear clipping, so a concave face keeps its shape.
     pub fn to_tri_mesh(&self) -> (TriMesh, Vec<FaceId>) {

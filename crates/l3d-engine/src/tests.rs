@@ -610,3 +610,44 @@ fn a_session_without_automation_folders_opens_and_saves_no_file_by_name() {
     assert!(s.execute("file.open", &json!({"path": path.to_str().unwrap()})).is_err());
     assert_eq!(s.scene.objects().len(), 1);
 }
+
+#[test]
+fn a_shape_is_added_as_polygons_and_keeps_them_through_undo_and_a_project() {
+    let mut s = Session::new();
+    let run = |s: &mut Session, command: &str, params: serde_json::Value| s.call("engine.execute", &json!({"command": command, "params": params}));
+    let cube = run(&mut s, "object.addCube", json!({})).unwrap();
+    assert_eq!(cube["faces"], 6);
+    assert!(cube["triangles"].as_u64().unwrap() > 6, "the squares are drawn as triangles");
+    run(&mut s, "object.addTorus", json!({"segments": 8, "rings": 6, "name": "Ring"})).unwrap();
+    let listed = s.call("scene.objects", &json!({})).unwrap();
+    assert_eq!(listed[1]["name"], "Ring");
+    assert_eq!(listed[1]["faces"], 48);
+
+    let bytes = s.save_project().unwrap();
+    let mut opened = Session::new();
+    opened.open_project(&bytes).unwrap();
+    let faces =
+        |s: &mut Session| s.call("scene.objects", &json!({})).unwrap().as_array().unwrap().iter().map(|o| o["faces"].clone()).collect::<Vec<_>>();
+    assert_eq!(faces(&mut opened), vec![json!(6), json!(48)], "the quads came back as triangles");
+
+    s.call("engine.execute", &json!({"command": "edit.undo"})).unwrap();
+    assert_eq!(faces(&mut s), vec![json!(6)]);
+    s.call("engine.execute", &json!({"command": "edit.redo"})).unwrap();
+    assert_eq!(faces(&mut s), vec![json!(6), json!(48)]);
+}
+
+#[test]
+fn a_shape_out_of_range_adds_nothing() {
+    let mut s = Session::new();
+    for (command, params) in [
+        ("object.addCircle", json!({"segments": 2})),
+        ("object.addUvSphere", json!({"radius": -1})),
+        ("object.addTorus", json!({"ring": 1, "tube": 2})),
+        ("object.addGrid", json!({"x_cuts": "ten"})),
+    ] {
+        let err = s.call("engine.execute", &json!({"command": command, "params": params})).unwrap_err();
+        assert!(!err.is_empty());
+    }
+    assert_eq!(s.call("scene.objects", &json!({})).unwrap(), json!([]));
+    assert!(s.call("session.history", &json!({})).unwrap()["undo"].as_array().unwrap().is_empty());
+}

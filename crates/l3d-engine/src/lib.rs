@@ -8,9 +8,10 @@
 //! * `engine.commands`: every command, with `id`, `label`, `menu`, `params`, `shortcut`, `enabled` and
 //!   `disabled_reason`.
 //! * `engine.execute`: `{"command": id, "params": {…}}` runs a command.
-//! * `scene.objects`: the scene's objects, in order: `{"id", "name", "kind", "parent", "triangles", "selected",
-//!   "transform"}`, the transform relative to the parent as `{"translation", "rotation", "scale"}`, the rotation in
-//!   degrees about X, then Y, then Z.
+//! * `scene.objects`: the scene's objects, in order: `{"id", "name", "kind", "parent", "triangles", "faces",
+//!   "selected", "transform"}`. `faces` counts the polygons of a mesh made as polygons, and is null for one that is
+//!   only triangles. The transform is relative to the parent, as `{"translation", "rotation", "scale"}`, the rotation
+//!   in degrees about X, then Y, then Z.
 //! * `session.selection`: `{"selected": [ids], "active": id or null}`, the active object being the one selected last.
 //! * `session.history`: `{"undo": [labels], "redo": [labels]}`, what undo would take back (the next one last) and
 //!   what redo would make again (the next one last).
@@ -50,7 +51,7 @@ use l3d_core::{Id, ObjectKind, Scene, Transform};
 use l3d_io::project::ProjectObject;
 pub use l3d_io::usd::Format as UsdFormat;
 use l3d_io::{Carried, ExportObject, Imported, Source};
-use l3d_mesh::TriMesh;
+use l3d_mesh::{EditMesh, TriMesh};
 use l3d_render::{Edit, EmptyInstance, MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
 
@@ -97,8 +98,10 @@ impl Mode {
 pub struct Session {
     scene: Scene,
     mode: Mode,
-    /// The geometry of each mesh object.
+    /// The geometry of each mesh object, as the views draw it and the files write it.
     meshes: HashMap<Id, Arc<TriMesh>>,
+    /// The polygons of each mesh object made as polygons, which its entry in `meshes` is cut from.
+    polygons: HashMap<Id, Arc<EditMesh>>,
     /// The file the document was opened from, for what the scene doesn't hold yet (materials, skins, morph targets).
     file: Carried,
     /// Which of that file's objects each scene object came from.
@@ -136,6 +139,7 @@ impl Session {
             scene: Scene::new(),
             mode: Mode::Object,
             meshes: HashMap::new(),
+            polygons: HashMap::new(),
             file: Carried::default(),
             sources: HashMap::new(),
             selection: Vec::new(),
@@ -164,11 +168,15 @@ impl Session {
         let (project, warnings) = l3d_io::project::read(bytes)?;
         let mut scene = Scene::new();
         let mut meshes = HashMap::new();
+        let mut polygons = HashMap::new();
         let mut sources = HashMap::new();
         for o in &project.objects {
             scene.add_with_id(o.id, o.name.clone(), o.kind, o.transform).map_err(|e| e.to_string())?;
             if let Some(mesh) = &o.mesh {
                 meshes.insert(o.id, Arc::clone(mesh));
+            }
+            if let Some(p) = &o.polygons {
+                polygons.insert(o.id, Arc::clone(p));
             }
             if let Some(source) = o.source {
                 sources.insert(o.id, source);
@@ -178,7 +186,7 @@ impl Session {
             scene.set_parent(o.id, o.parent).map_err(|e| e.to_string())?;
         }
         scene.reserve_id(Id::from_raw(project.last_id));
-        (self.scene, self.meshes, self.sources, self.file) = (scene, meshes, sources, project.carried);
+        (self.scene, self.meshes, self.polygons, self.sources, self.file) = (scene, meshes, polygons, sources, project.carried);
         self.selection.clear();
         self.history.clear();
         self.path = None;
@@ -200,6 +208,7 @@ impl Session {
                 transform: o.transform,
                 source: self.sources.get(&o.id).copied(),
                 mesh: self.meshes.get(&o.id).cloned(),
+                polygons: self.polygons.get(&o.id).cloned(),
             })
             .collect::<Vec<_>>();
         l3d_io::project::write(&objects, self.scene.last_id(), &self.file, &format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")))
@@ -223,6 +232,7 @@ impl Session {
             ids.push(id);
         }
         (self.scene, self.meshes, self.sources, self.file) = (scene, meshes, sources, imported.carried);
+        self.polygons.clear();
         self.selection.clear();
         self.history.clear();
         self.path = None;
@@ -365,13 +375,20 @@ impl Session {
 
     /// The document as it stands, for the undo journal.
     fn snapshot(&self) -> Snapshot {
-        Snapshot { scene: self.scene.clone(), meshes: self.meshes.clone(), sources: self.sources.clone(), selection: self.selection.clone() }
+        Snapshot {
+            scene: self.scene.clone(),
+            meshes: self.meshes.clone(),
+            polygons: self.polygons.clone(),
+            sources: self.sources.clone(),
+            selection: self.selection.clone(),
+        }
     }
 
     /// Puts the document back as a snapshot had it. Ids handed out since stay used, so an id never names two things.
     fn restore(&mut self, mut state: Snapshot) {
         state.scene.reserve_ids_of(&self.scene);
-        (self.scene, self.meshes, self.sources, self.selection) = (state.scene, state.meshes, state.sources, state.selection);
+        (self.scene, self.meshes, self.polygons, self.sources, self.selection) =
+            (state.scene, state.meshes, state.polygons, state.sources, state.selection);
     }
 
     /// Takes the last change back and answers its label.
@@ -483,12 +500,14 @@ impl Session {
                 .iter()
                 .map(|o| {
                     let triangles = self.meshes.get(&o.id).map(|m| m.triangle_count());
+                    let polygons = self.polygons.get(&o.id).map(|m| m.face_count());
                     json!({
                         "id": o.id.get(),
                         "name": o.name,
                         "kind": o.kind.name(),
                         "parent": o.parent.map(Id::get),
                         "triangles": triangles,
+                        "faces": polygons,
                         "selected": self.selection.contains(&o.id),
                         "transform": commands::transform_json(&o.transform),
                     })
@@ -515,9 +534,19 @@ impl Session {
         id
     }
 
+    /// Adds a mesh object made as polygons, selected, and answers its id and the triangles it draws as.
+    fn add_polygons(&mut self, name: String, polygons: EditMesh) -> (Id, usize) {
+        let (mesh, _) = polygons.to_tri_mesh();
+        let triangles = mesh.triangle_count();
+        let id = self.add_mesh(name, mesh);
+        self.polygons.insert(id, Arc::new(polygons));
+        (id, triangles)
+    }
+
     fn delete(&mut self, id: Id) -> Result<(), String> {
         self.scene.remove(id).map_err(|e| e.to_string())?;
         self.meshes.remove(&id);
+        self.polygons.remove(&id);
         self.sources.remove(&id);
         self.selection.retain(|s| *s != id);
         Ok(())

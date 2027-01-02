@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use l3d_core::{Id, Scene};
 use l3d_io::Source;
-use l3d_mesh::TriMesh;
+use l3d_mesh::{EditMesh, TriMesh};
 
 /// How many changes undo can go back. The oldest steps are dropped past it.
 pub(crate) const MAX_STEPS: usize = 256;
@@ -19,6 +19,7 @@ pub(crate) const MAX_STEPS: usize = 256;
 pub(crate) struct Snapshot {
     pub scene: Scene,
     pub meshes: HashMap<Id, Arc<TriMesh>>,
+    pub polygons: HashMap<Id, Arc<EditMesh>>,
     pub sources: HashMap<Id, Source>,
     pub selection: Vec<Id>,
 }

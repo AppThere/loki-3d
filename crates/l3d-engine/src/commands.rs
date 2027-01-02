@@ -1,7 +1,7 @@
 //! The command registry: every action a menu, a tool, a shortcut, the CLI or an agent can take.
 
 use l3d_core::{EulerRot, Id, Mat4, Quat, Transform, Vec3};
-use l3d_mesh::TriMesh;
+use l3d_mesh::{EditMesh, TriMesh, shapes};
 use l3d_render::{Shading, Tool};
 use serde_json::{Value, json};
 
@@ -165,6 +165,23 @@ fn id_param(params: &Value) -> Result<Id, String> {
     params.get("id").and_then(Value::as_u64).map(Id::from_raw).ok_or_else(|| "needs an object \"id\"".to_owned())
 }
 
+/// A whole number under `key`, or `default` when left out; the shape checks its range.
+fn whole(params: &Value, key: &str, default: u32) -> Result<u32, String> {
+    match params.get(key) {
+        None => Ok(default),
+        Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("{key} must be a whole number")),
+    }
+}
+
+/// Adds a shape made as polygons, named `name` or after the shape.
+fn add_shape(s: &mut Session, params: &Value, noun: &str, make: impl FnOnce(&Value) -> Result<EditMesh, String>) -> Result<Value, String> {
+    let shape = make(params)?;
+    let faces = shape.face_count();
+    let name = params.get("name").and_then(Value::as_str).map_or_else(|| format!("{noun} {}", s.scene.objects().len() + 1), str::to_owned);
+    let (id, triangles) = s.add_polygons(name, shape);
+    Ok(json!({"id": id.get(), "faces": faces, "triangles": triangles}))
+}
+
 /// Every command, in menu order.
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -288,6 +305,100 @@ pub static COMMANDS: &[CommandSpec] = &[
             }
             Ok(json!({"deleted": ids.iter().map(|id| id.get()).collect::<Vec<_>>()}))
         },
+    },
+    CommandSpec {
+        id: "object.addPlane",
+        label: "Add plane",
+        menu: "Add/Mesh/Plane",
+        shortcut: "",
+        params: "size: number (optional, 2); name: string (optional)",
+        enabled: always,
+        undo: Some("Add plane"),
+        run: |s, p| add_shape(s, p, "Plane", |p| shapes::plane(number(p, "size", 2.0)?)),
+    },
+    CommandSpec {
+        id: "object.addCube",
+        label: "Add cube",
+        menu: "Add/Mesh/Cube",
+        shortcut: "",
+        params: "size: number (optional, 2); name: string (optional)",
+        enabled: always,
+        undo: Some("Add cube"),
+        run: |s, p| add_shape(s, p, "Cube", |p| shapes::cube(number(p, "size", 2.0)?)),
+    },
+    CommandSpec {
+        id: "object.addCircle",
+        label: "Add circle",
+        menu: "Add/Mesh/Circle",
+        shortcut: "",
+        params: "radius: number (optional, 1); segments: integer 3..512 (optional, 32); name: string (optional)",
+        enabled: always,
+        undo: Some("Add circle"),
+        run: |s, p| add_shape(s, p, "Circle", |p| shapes::circle(number(p, "radius", 1.0)?, whole(p, "segments", 32)?)),
+    },
+    CommandSpec {
+        id: "object.addUvSphere",
+        label: "Add UV sphere",
+        menu: "Add/Mesh/UV sphere",
+        shortcut: "",
+        params: "radius: number (optional, 1); segments: integer 3..512 (optional, 32); rings: integer 2..256 (optional, 16); name: string (optional)",
+        enabled: always,
+        undo: Some("Add UV sphere"),
+        run: |s, p| add_shape(s, p, "Sphere", |p| shapes::uv_sphere(number(p, "radius", 1.0)?, whole(p, "segments", 32)?, whole(p, "rings", 16)?)),
+    },
+    CommandSpec {
+        id: "object.addIcoSphere",
+        label: "Add ico sphere",
+        menu: "Add/Mesh/Ico sphere",
+        shortcut: "",
+        params: "radius: number (optional, 1); detail: integer 0..5 (optional, 2); name: string (optional)",
+        enabled: always,
+        undo: Some("Add ico sphere"),
+        run: |s, p| add_shape(s, p, "Ico sphere", |p| shapes::ico_sphere(number(p, "radius", 1.0)?, whole(p, "detail", 2)?)),
+    },
+    CommandSpec {
+        id: "object.addCylinder",
+        label: "Add cylinder",
+        menu: "Add/Mesh/Cylinder",
+        shortcut: "",
+        params: "radius: number (optional, 1); depth: number (optional, 2); segments: integer 3..512 (optional, 32); name: string (optional)",
+        enabled: always,
+        undo: Some("Add cylinder"),
+        run: |s, p| add_shape(s, p, "Cylinder", |p| shapes::cylinder(number(p, "radius", 1.0)?, number(p, "depth", 2.0)?, whole(p, "segments", 32)?)),
+    },
+    CommandSpec {
+        id: "object.addCone",
+        label: "Add cone",
+        menu: "Add/Mesh/Cone",
+        shortcut: "",
+        params: "radius: number (optional, 1); depth: number (optional, 2); segments: integer 3..512 (optional, 32); name: string (optional)",
+        enabled: always,
+        undo: Some("Add cone"),
+        run: |s, p| add_shape(s, p, "Cone", |p| shapes::cone(number(p, "radius", 1.0)?, number(p, "depth", 2.0)?, whole(p, "segments", 32)?)),
+    },
+    CommandSpec {
+        id: "object.addTorus",
+        label: "Add torus",
+        menu: "Add/Mesh/Torus",
+        shortcut: "",
+        params: "ring: number (optional, 1); tube: number (optional, 0.25); segments: integer 3..512 (optional, 48); rings: integer 3..256 (optional, 12); name: string (optional)",
+        enabled: always,
+        undo: Some("Add torus"),
+        run: |s, p| {
+            add_shape(s, p, "Torus", |p| {
+                shapes::torus(number(p, "ring", 1.0)?, number(p, "tube", 0.25)?, whole(p, "segments", 48)?, whole(p, "rings", 12)?)
+            })
+        },
+    },
+    CommandSpec {
+        id: "object.addGrid",
+        label: "Add grid",
+        menu: "Add/Mesh/Grid",
+        shortcut: "",
+        params: "size: number (optional, 2); x_cuts: integer 1..500 (optional, 10); z_cuts: integer 1..500 (optional, 10); name: string (optional)",
+        enabled: always,
+        undo: Some("Add grid"),
+        run: |s, p| add_shape(s, p, "Grid", |p| shapes::grid(number(p, "size", 2.0)?, whole(p, "x_cuts", 10)?, whole(p, "z_cuts", 10)?)),
     },
     CommandSpec {
         id: "object.addSphere",

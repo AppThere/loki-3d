@@ -1,6 +1,7 @@
 package com.appthere.loki.l3d
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box as Anchor
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
@@ -62,6 +65,7 @@ import com.composables.icons.lucide.Rotate3d
 import com.composables.icons.lucide.Scaling
 import com.composables.icons.lucide.Shapes
 import com.composables.icons.lucide.SlidersHorizontal
+import com.composables.icons.lucide.SquarePlus
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.Undo2
 import kotlin.math.roundToInt
@@ -79,6 +83,19 @@ private val TOOLS = listOf(
     Triple("move", "Move", Lucide.Move),
     Triple("rotate", "Turn", Lucide.Rotate3d),
     Triple("scale", "Scale", Lucide.Scaling),
+)
+
+/** The shapes a model starts from, each an Add › Mesh command, with its label. They are made as polygons. */
+private val SHAPES = listOf(
+    "object.addPlane" to "Plane",
+    "object.addCube" to "Cube",
+    "object.addCircle" to "Circle",
+    "object.addUvSphere" to "UV sphere",
+    "object.addIcoSphere" to "Ico sphere",
+    "object.addCylinder" to "Cylinder",
+    "object.addCone" to "Cone",
+    "object.addTorus" to "Torus",
+    "object.addGrid" to "Grid",
 )
 
 /** How the view draws meshes, each a `view.shading` value, with its label. */
@@ -205,6 +222,24 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                 }
                 IconButton(onClick = { run("object.addEmpty", done = tr("Added an empty.")) }, enabled = client != null) {
                     Icon(Lucide.Plus, contentDescription = tr("Add empty"), modifier = Modifier.size(18.dp))
+                }
+                // The starting shapes, in a menu that opens under its button; each item is reached by Tab and arrow keys.
+                Anchor {
+                    var shapesOpen by remember { mutableStateOf(false) }
+                    IconButton(onClick = { shapesOpen = true }, enabled = client != null) {
+                        Icon(Lucide.SquarePlus, contentDescription = tr("Add mesh"), modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(expanded = shapesOpen, onDismissRequest = { shapesOpen = false }) {
+                        for ((command, label) in SHAPES) {
+                            DropdownMenuItem(
+                                text = { Text(tr(label)) },
+                                onClick = {
+                                    shapesOpen = false
+                                    run(command, done = trf("Added: {shape}.", "shape" to tr(label)))
+                                },
+                            )
+                        }
+                    }
                 }
                 IconButton(onClick = { run("object.addSphere", done = tr("Added a sphere.")) }, enabled = client != null) {
                     Icon(Lucide.Globe, contentDescription = tr("Add sphere"), modifier = Modifier.size(18.dp))

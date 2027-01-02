@@ -7,7 +7,7 @@
 //!   "source": { "format": "gltf", "entry": "source/original" },
 //!   "objects": [ { "id": 3, "name": "Ball", "kind": "mesh", "parent": 1,
 //!                  "translation": [0, 1, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1],
-//!                  "source": 2, "mesh": "meshes/3.bin" } ] }
+//!                  "source": 2, "mesh": "meshes/3.bin", "polygons": "polygons/3.bin" } ] }
 //! ```
 //!
 //! * `last_id` is the highest id the document has handed out, so that a deleted object's id isn't handed out again.
@@ -19,6 +19,10 @@
 //! * A mesh object's geometry is the entry its `mesh` names, in Loki 3D's own little-endian layout: the bytes
 //!   `L3DM`, a `u32` version (1), a `u32` vertex count and a `u32` index count, then each vertex's position as three
 //!   `f32`s, each vertex's normal as three `f32`s, and the indices as `u32`s, three to a triangle.
+//! * A mesh object made or edited as polygons also has them, in the entry its `polygons` names: the bytes `L3DP`, a
+//!   `u32` version (1), then `u32` counts of points, faces and corners, each point as three `f32`s, each face's number
+//!   of corners as a `u32`, and every face's corners in turn as `u32` indices into the points. Its `mesh` is those
+//!   polygons cut into triangles, so a reader that doesn't know `polygons` still shows the shape.
 //!
 //! The format is versioned from the first file. A reader refuses a version newer than it knows, and keys it doesn't
 //! know are left alone, so a newer version can add them. A damaged part is left out with a warning rather than
@@ -30,7 +34,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 use l3d_core::{Id, ObjectKind, Transform};
-use l3d_mesh::TriMesh;
+use l3d_mesh::{EditMesh, TriMesh};
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -49,6 +53,8 @@ const MAX_ENTRY: u64 = 2 << 30;
 
 const MESH_MAGIC: &[u8; 4] = b"L3DM";
 const MESH_VERSION: u32 = 1;
+const POLYGONS_MAGIC: &[u8; 4] = b"L3DP";
+const POLYGONS_VERSION: u32 = 1;
 
 /// One object of a project.
 #[derive(Clone, Debug)]
@@ -62,6 +68,9 @@ pub struct ProjectObject {
     pub source: Option<Source>,
     /// The geometry of a mesh object.
     pub mesh: Option<Arc<TriMesh>>,
+    /// The same geometry as polygons, for a mesh made or edited as polygons; its `mesh` is then these cut into
+    /// triangles.
+    pub polygons: Option<Arc<EditMesh>>,
 }
 
 /// A document as a project file holds it.
@@ -97,6 +106,14 @@ pub fn write(objects: &[ProjectObject], last_id: u64, carried: &Carried, generat
             }
             _ => Value::Null,
         };
+        let polygons = match (&o.polygons, o.kind) {
+            (Some(polygons), ObjectKind::Mesh) => {
+                let entry = format!("polygons/{}.bin", o.id.get());
+                entries.push((entry.clone(), encode_polygons(polygons)?));
+                Value::String(entry)
+            }
+            _ => Value::Null,
+        };
         let r = o.transform.rotation;
         listed.push(json!({
             "id": o.id.get(),
@@ -108,6 +125,7 @@ pub fn write(objects: &[ProjectObject], last_id: u64, carried: &Carried, generat
             "scale": o.transform.scale.to_array(),
             "source": o.source.map(|s| s.0),
             "mesh": mesh,
+            "polygons": polygons,
         }));
     }
     let document = json!({
@@ -204,8 +222,18 @@ pub fn read(bytes: &[u8]) -> Result<(Project, Vec<String>), String> {
         if mesh.is_none() {
             kind = ObjectKind::Empty;
         }
+        let polygons = match (&mesh, o.get("polygons").and_then(Value::as_str)) {
+            (Some(_), Some(path)) => match entry(&mut zip, path).map_err(|e| e.to_string()).and_then(|b| decode_polygons(&b)) {
+                Ok(polygons) => Some(Arc::new(polygons)),
+                Err(why) => {
+                    warnings.push(format!("{name}'s polygons couldn't be read ({why}), so it was read as triangles"));
+                    None
+                }
+            },
+            _ => None,
+        };
         let parent = o.get("parent").and_then(Value::as_u64).map(Id::from_raw);
-        objects.push(ProjectObject { id, name, kind, parent, transform, source, mesh });
+        objects.push(ProjectObject { id, name, kind, parent, transform, source, mesh, polygons });
     }
     // A parent that isn't in the file, or one that would make a loop, is dropped.
     let ids: HashSet<Id> = objects.iter().map(|o| o.id).collect();
@@ -326,4 +354,64 @@ fn decode_mesh(bytes: &[u8]) -> Result<TriMesh, String> {
         return Err("an index names a vertex it doesn't have".to_owned());
     }
     Ok(TriMesh { positions: vec3s(p), normals: vec3s(n), indices: index_list })
+}
+
+/// Polygons in the project's layout (see the module's docs).
+fn encode_polygons(mesh: &EditMesh) -> Result<Vec<u8>, String> {
+    let (points, faces) = mesh.to_polygons();
+    let too_big = || "a mesh has more polygons than a project file can count".to_owned();
+    let corners: usize = faces.iter().map(Vec::len).sum();
+    let counts = [points.len(), faces.len(), corners].map(|n| u32::try_from(n).map_err(|_| too_big()));
+    let mut out = Vec::with_capacity(20 + points.len() * 12 + faces.len() * 4 + corners * 4);
+    out.extend_from_slice(POLYGONS_MAGIC);
+    out.extend_from_slice(&POLYGONS_VERSION.to_le_bytes());
+    for n in counts {
+        out.extend_from_slice(&n?.to_le_bytes());
+    }
+    for p in &points {
+        out.extend(p.to_array().iter().flat_map(|f| f.to_le_bytes()));
+    }
+    for f in &faces {
+        out.extend_from_slice(&u32::try_from(f.len()).map_err(|_| too_big())?.to_le_bytes());
+    }
+    out.extend(faces.iter().flatten().flat_map(|i| i.to_le_bytes()));
+    Ok(out)
+}
+
+/// Polygons back from the project's layout, checked: the counts must fit the bytes, every number must be finite, and
+/// each face must be one the editable mesh can hold.
+fn decode_polygons(bytes: &[u8]) -> Result<EditMesh, String> {
+    let (head, rest) = bytes.split_first_chunk::<20>().ok_or("it is too short")?;
+    let word = |k: usize| head.get(k..k + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_le_bytes).unwrap_or(0);
+    if &head[..4] != POLYGONS_MAGIC {
+        return Err("they aren't Loki 3D polygons".to_owned());
+    }
+    if word(4) != POLYGONS_VERSION {
+        return Err(format!("their layout, version {}, is newer than this Loki 3D reads", word(4)));
+    }
+    let (points, faces, corners) = (word(8) as usize, word(12) as usize, word(16) as usize);
+    let need = points
+        .checked_mul(12)
+        .and_then(|p| faces.checked_mul(4).and_then(|f| p.checked_add(f)))
+        .and_then(|n| corners.checked_mul(4).and_then(|c| n.checked_add(c)))
+        .ok_or("their counts are too big")?;
+    if rest.len() != need {
+        return Err("their counts don't match their size".to_owned());
+    }
+    let (point_bytes, rest) = rest.split_at(points * 12);
+    let (size_bytes, corner_bytes) = rest.split_at(faces * 4);
+    let floats: Vec<f32> = point_bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    let positions: Vec<Vec3> = floats.as_chunks::<3>().0.iter().map(|c| Vec3::from_array(*c)).collect();
+    let sizes: Vec<usize> = size_bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b) as usize).collect();
+    if sizes.iter().try_fold(0usize, |sum, n| sum.checked_add(*n)) != Some(corners) {
+        return Err("their faces don't add up to their corners".to_owned());
+    }
+    let all: Vec<u32> = corner_bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+    let mut at = 0;
+    let mut polygons = Vec::with_capacity(faces);
+    for n in sizes {
+        polygons.push(all.get(at..at + n).ok_or("their faces don't add up to their corners")?.to_vec());
+        at += n;
+    }
+    EditMesh::from_polygons(&positions, &polygons)
 }
