@@ -313,6 +313,13 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                     ) {
                         Text(tr("Inset"))
                     }
+                    // Cuts the ring of four-sided faces across the one selected edge in two, and selects the new ring.
+                    TextButton(
+                        onClick = { run("mesh.loopCut", done = tr("Cut a ring across the selected edge.")) },
+                        enabled = client != null && "mesh.loopCut" !in state.disabled,
+                    ) {
+                        Text(tr("Loop Cut"))
+                    }
                 }
                 for ((name, label, icon) in TOOLS) {
                     IconToggleButton(

@@ -928,3 +928,27 @@ fn an_inset_face_is_selected_inside_its_rim_and_can_be_pulled_out_next() {
     }
     assert_eq!(edit(&mut s)["faces"], before["faces"]);
 }
+
+#[test]
+fn a_loop_cut_from_one_selected_edge_selects_its_new_ring_and_undoes() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    s.execute("mesh.selectEdges", &json!({})).unwrap();
+    assert!(s.execute("mesh.loopCut", &json!({})).is_err(), "nothing is selected");
+    let edges = s.call("mesh.elements", &json!({})).unwrap();
+    let ids: Vec<Value> = edges["elements"].as_array().unwrap().iter().map(|e| e["id"].clone()).collect();
+    s.execute("mesh.select", &json!({"ids": ids[..2]})).unwrap();
+    assert!(s.execute("mesh.loopCut", &json!({})).is_err(), "two edges are selected");
+    s.execute("mesh.select", &json!({"ids": [ids[0]]})).unwrap();
+    let before = edit(&mut s);
+    assert!(s.execute("mesh.loopCut", &json!({"cuts": 0})).is_err());
+    assert_eq!(edit(&mut s)["faces"], before["faces"], "a refused cut changes nothing");
+
+    s.execute("mesh.loopCut", &json!({"cuts": 2})).unwrap();
+    let after = edit(&mut s);
+    assert!(after["faces"].as_u64() > before["faces"].as_u64(), "the ring's faces became strips");
+    assert_eq!(after["selected"].as_array().map(Vec::len), Some(8), "the two new rings round the cube are selected");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(edit(&mut s)["faces"], before["faces"]);
+}
