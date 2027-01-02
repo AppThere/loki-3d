@@ -44,7 +44,12 @@ draws straight onto a window surface of its own.
   vertices into one at their centre (`mesh.mergeAtCentre`), and Merge by Distance welds the selected vertices, or all of
   them when nothing is selected, that lie within a distance of each other in the world, a millimetre unless told
   otherwise (`mesh.mergeByDistance`); faces that close up go, and coincident faces become one. A mesh read from a file is written
-  from its edited shape once changed, without what the file kept for it besides its shape. It also holds the view's gestures, so every platform moves the camera the same way:
+  from its edited shape once changed, without what the file kept for it besides its shape. Each mesh can carry a stack
+  of modifiers, which change the shape the views draw and the exports write while leaving its polygons as they are, the
+  cage Edit mode shows (`modifier.add`, `modifier.set`, `modifier.move`, `modifier.apply`, `modifier.remove`,
+  `modifier.list`, and the Modifiers part of Properties). Mirror copies the mesh across the planes through its origin
+  that are turned on, joining the halves where vertices lie on a plane, so half a model can be built and seen whole;
+  applying the top modifier makes its result the mesh's own polygons. A project keeps each stack. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;
   `view.pick` does the same for a point given by number. Selected meshes are tinted and their bounds outlined, and

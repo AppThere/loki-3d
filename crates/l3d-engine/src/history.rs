@@ -20,6 +20,7 @@ pub(crate) struct Snapshot {
     pub scene: Scene,
     pub meshes: HashMap<Id, Arc<TriMesh>>,
     pub polygons: HashMap<Id, Arc<EditMesh>>,
+    pub modifiers: HashMap<Id, Arc<Vec<l3d_modifiers::Modifier>>>,
     pub sources: HashMap<Id, Source>,
     pub selection: Vec<Id>,
 }

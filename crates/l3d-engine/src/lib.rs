@@ -9,9 +9,10 @@
 //!   `disabled_reason`.
 //! * `engine.execute`: `{"command": id, "params": {…}}` runs a command.
 //! * `scene.objects`: the scene's objects, in order: `{"id", "name", "kind", "parent", "triangles", "faces",
-//!   "selected", "transform"}`. `faces` counts the polygons of a mesh made as polygons, and is null for one that is
-//!   only triangles. The transform is relative to the parent, as `{"translation", "rotation", "scale"}`, the rotation
-//!   in degrees about X, then Y, then Z.
+//!   "modifiers", "selected", "transform"}`. `faces` counts the polygons of a mesh made as polygons, and is null for
+//!   one that is only triangles; `modifiers` is its modifier stack, as `modifier.list` gives it. The transform is
+//!   relative to the parent, as `{"translation", "rotation", "scale"}`, the rotation in degrees about X, then Y, then
+//!   Z.
 //! * `session.selection`: `{"selected": [ids], "active": id or null}`, the active object being the one selected last.
 //! * `session.edit`: in Edit mode, `{"object", "kind", "selected": [ids], "active", "vertices", "edges", "faces"}`:
 //!   the edited object, the kind of element the pointer picks (`vertex`, `edge` or `face`), the selected elements
@@ -19,6 +20,11 @@
 //! * `mesh.elements`: in Edit mode, `{"kind", "elements": [{"id", "position", "selected"}]}`, every element of the
 //!   kind the pointer picks, where it is in the object's own space (a vertex's place, an edge's middle, a face's
 //!   centre), for choosing ids to pass to `mesh.select`.
+//! * `modifier.list`: `{"id"?}` (the active object when left out) answers `{"object", "modifiers", "triangles"}`, the
+//!   object's modifier stack top to bottom, each as `{"type", "name", "enabled", …settings}`, and the triangles the
+//!   finished shape draws as. `modifier.add`, `modifier.set`, `modifier.move`, `modifier.apply` and `modifier.remove`
+//!   change the stack; the stack runs over the object's polygons, which stay as they are, and the views, the exports
+//!   and `triangles` show the result.
 //! * `session.history`: `{"undo": [labels], "redo": [labels]}`, what undo would take back (the next one last) and
 //!   what redo would make again (the next one last).
 //! * `viewport.attach`: `{"width", "height", "scale", "style"?}` in pixels opens a 3D view and answers
@@ -72,6 +78,7 @@ use l3d_io::project::ProjectObject;
 pub use l3d_io::usd::Format as UsdFormat;
 use l3d_io::{Carried, ExportObject, Imported, Source};
 use l3d_mesh::{EditMesh, ElementKind, TriMesh};
+use l3d_modifiers::{MAX_MODIFIERS, Modifier};
 use l3d_render::{Edit, EmptyInstance, MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
 
@@ -80,6 +87,7 @@ mod edit;
 mod files;
 mod history;
 pub mod input;
+mod stack;
 pub mod viewport;
 
 pub use commands::{COMMANDS, CommandSpec};
@@ -123,6 +131,9 @@ pub struct Session {
     meshes: HashMap<Id, Arc<TriMesh>>,
     /// The polygons of each mesh object made as polygons, which its entry in `meshes` is cut from.
     polygons: HashMap<Id, Arc<EditMesh>>,
+    /// The modifier stack of each mesh object that has one, which runs over its entry in `polygons` to make its entry
+    /// in `meshes`.
+    modifiers: HashMap<Id, Arc<Vec<Modifier>>>,
     /// The file the document was opened from, for what the scene doesn't hold yet (materials, skins, morph targets).
     file: Carried,
     /// Which of that file's objects each scene object came from.
@@ -165,6 +176,7 @@ impl Session {
             mode: Mode::Object,
             meshes: HashMap::new(),
             polygons: HashMap::new(),
+            modifiers: HashMap::new(),
             file: Carried::default(),
             sources: HashMap::new(),
             selection: Vec::new(),
@@ -196,7 +208,9 @@ impl Session {
         let mut scene = Scene::new();
         let mut meshes = HashMap::new();
         let mut polygons = HashMap::new();
+        let mut stacks = HashMap::new();
         let mut sources = HashMap::new();
+        let mut warnings = warnings;
         for o in &project.objects {
             scene.add_with_id(o.id, o.name.clone(), o.kind, o.transform).map_err(|e| e.to_string())?;
             if let Some(mesh) = &o.mesh {
@@ -204,6 +218,17 @@ impl Session {
             }
             if let Some(p) = &o.polygons {
                 polygons.insert(o.id, Arc::clone(p));
+                let mut stack = Vec::new();
+                for m in &o.modifiers {
+                    match Modifier::from_json(m) {
+                        Ok(m) if stack.len() < MAX_MODIFIERS => stack.push(m),
+                        Ok(_) => warnings.push(format!("{} has more than {MAX_MODIFIERS} modifiers, so the rest were left out", o.name)),
+                        Err(why) => warnings.push(format!("one of {}'s modifiers was left out: {why}", o.name)),
+                    }
+                }
+                if !stack.is_empty() {
+                    stacks.insert(o.id, Arc::new(stack));
+                }
             }
             if let Some(source) = o.source {
                 sources.insert(o.id, source);
@@ -213,7 +238,15 @@ impl Session {
             scene.set_parent(o.id, o.parent).map_err(|e| e.to_string())?;
         }
         scene.reserve_id(Id::from_raw(project.last_id));
-        (self.scene, self.meshes, self.polygons, self.sources, self.file) = (scene, meshes, polygons, sources, project.carried);
+        (self.scene, self.meshes, self.polygons, self.modifiers, self.sources, self.file) =
+            (scene, meshes, polygons, stacks, sources, project.carried);
+        // The saved shapes are what the stacks made; running them again keeps the two in step if one was left out.
+        let stacked: Vec<Id> = self.modifiers.keys().copied().collect();
+        for id in stacked {
+            if let Err(why) = self.run_stack(id) {
+                warnings.push(why);
+            }
+        }
         self.selection.clear();
         self.settle_edit();
         self.history.clear();
@@ -237,6 +270,7 @@ impl Session {
                 source: self.sources.get(&o.id).copied(),
                 mesh: self.meshes.get(&o.id).cloned(),
                 polygons: self.polygons.get(&o.id).cloned(),
+                modifiers: self.modifiers.get(&o.id).map(|stack| stack.iter().map(Modifier::to_json).collect()).unwrap_or_default(),
             })
             .collect::<Vec<_>>();
         l3d_io::project::write(&objects, self.scene.last_id(), &self.file, &format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")))
@@ -261,6 +295,7 @@ impl Session {
         }
         (self.scene, self.meshes, self.sources, self.file) = (scene, meshes, sources, imported.carried);
         self.polygons.clear();
+        self.modifiers.clear();
         self.selection.clear();
         self.settle_edit();
         self.history.clear();
@@ -346,6 +381,7 @@ impl Session {
             "session.selection" => Ok(self.selection_json()),
             "session.edit" => Ok(self.edit_json()),
             "mesh.elements" => self.elements_json(),
+            "modifier.list" => self.list_modifiers(params),
             "session.document" => Ok(json!({"path": self.path.as_ref().map(|p| p.display().to_string())})),
             "session.history" => Ok(json!({"undo": self.history.undo_labels(), "redo": self.history.redo_labels()})),
             "viewport.attach" => {
@@ -411,6 +447,7 @@ impl Session {
             scene: self.scene.clone(),
             meshes: self.meshes.clone(),
             polygons: self.polygons.clone(),
+            modifiers: self.modifiers.clone(),
             sources: self.sources.clone(),
             selection: self.selection.clone(),
         }
@@ -419,8 +456,8 @@ impl Session {
     /// Puts the document back as a snapshot had it. Ids handed out since stay used, so an id never names two things.
     fn restore(&mut self, mut state: Snapshot) {
         state.scene.reserve_ids_of(&self.scene);
-        (self.scene, self.meshes, self.polygons, self.sources, self.selection) =
-            (state.scene, state.meshes, state.polygons, state.sources, state.selection);
+        (self.scene, self.meshes, self.polygons, self.modifiers, self.sources, self.selection) =
+            (state.scene, state.meshes, state.polygons, state.modifiers, state.sources, state.selection);
     }
 
     /// Takes the last change back and answers its label.
@@ -566,6 +603,7 @@ impl Session {
                         "parent": o.parent.map(Id::get),
                         "triangles": triangles,
                         "faces": polygons,
+                        "modifiers": self.modifiers.get(&o.id).map(|stack| stack.iter().map(Modifier::to_json).collect::<Vec<_>>()).unwrap_or_default(),
                         "selected": self.selection.contains(&o.id),
                         "transform": commands::transform_json(&o.transform),
                     })
@@ -605,6 +643,7 @@ impl Session {
         self.scene.remove(id).map_err(|e| e.to_string())?;
         self.meshes.remove(&id);
         self.polygons.remove(&id);
+        self.modifiers.remove(&id);
         self.sources.remove(&id);
         self.selection.retain(|s| *s != id);
         Ok(())

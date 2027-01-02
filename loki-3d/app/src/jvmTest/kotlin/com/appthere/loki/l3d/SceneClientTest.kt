@@ -64,4 +64,20 @@ class SceneClientTest {
             assertTrue("mode.object" !in state.disabled)
         }
     }
+
+    @Test
+    fun aModifierShowsWithItsSettingsAndChangesWhatIsDrawn() {
+        val engine = assertNotNull(openEngine(), "the engine library did not load")
+        SceneClient(engine).use { c ->
+            c.execute("object.addCube")
+            val cube = c.read().objects.single()
+            assertTrue(cube.modifiers.isEmpty())
+            c.execute("modifier.add", paramsJson(mapOf("id" to cube.id, "type" to "mirror", "settings" to mapOf("axes" to listOf(false, true, false)))))
+            val mirrored = c.read().objects.single()
+            val mirror = mirrored.modifiers.single()
+            assertEquals("mirror", mirror.type)
+            assertEquals(listOf(false, true, false), mirror.axes, "the settings sent as a nested map arrive")
+            assertTrue((mirrored.triangles ?: 0) > (cube.triangles ?: 0), "the mirrored copy is drawn")
+        }
+    }
 }

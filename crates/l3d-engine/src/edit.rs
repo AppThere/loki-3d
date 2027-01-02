@@ -472,12 +472,16 @@ impl Session {
         Ok(self.keep_changed_faces(object, mesh, &out.faces))
     }
 
-    /// Replaces object `id`'s polygons, and the triangles cut from them.
+    /// Replaces object `id`'s polygons, and the triangles its modifier stack makes of them.
     pub(crate) fn set_polygons(&mut self, id: Id, polygons: EditMesh) {
-        let (triangles, _) = polygons.to_tri_mesh();
-        self.meshes.insert(id, Arc::new(triangles));
         self.polygons.insert(id, Arc::new(polygons));
         self.sources.remove(&id);
+        if self.run_stack(id).is_err()
+            && let Some(polygons) = self.polygons.get(&id)
+        {
+            // A stack that ran before fails only if the new polygons break it; the view then shows them as they are.
+            self.meshes.insert(id, Arc::new(polygons.to_tri_mesh().0));
+        }
     }
 
     /// `session.edit`: which object is being edited, the kind the pointer picks, the selected elements' ids (the

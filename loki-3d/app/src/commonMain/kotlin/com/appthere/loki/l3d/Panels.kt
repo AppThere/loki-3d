@@ -14,13 +14,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -128,6 +132,63 @@ internal fun Properties(active: SceneObject?, selectedCount: Int, run: (String, 
         Vec3Fields(active.id, tr("Position"), active.translation, "") { run("object.setTransform", mapOf("id" to active.id, "translation" to it)) }
         Vec3Fields(active.id, tr("Rotation"), active.rotation, "°") { run("object.setTransform", mapOf("id" to active.id, "rotation" to it)) }
         Vec3Fields(active.id, tr("Scale"), active.scale, "") { run("object.setTransform", mapOf("id" to active.id, "scale" to it)) }
+        if (active.kind == "mesh") Modifiers(active, run)
+    }
+}
+
+/**
+ * The mesh's modifier stack, top to bottom. Each change is one `modifier.*` command and one undo step; the mesh's
+ * polygons stay as they are, and the views show what the stack makes of them.
+ */
+@Composable
+private fun Modifiers(o: SceneObject, run: (String, Map<String, Any>) -> Unit) {
+    Text(tr("Modifiers"), style = MaterialTheme.typography.labelLarge)
+    if (o.modifiers.isEmpty()) {
+        Text(
+            tr("None yet. A modifier changes the shape the views show and the exports write, and leaves the mesh itself as it is."),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    o.modifiers.forEachIndexed { i, m ->
+        val set = { settings: Map<String, Any> -> run("modifier.set", mapOf("id" to o.id, "index" to i, "settings" to settings)) }
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp)) {
+            Text(
+                if (m.enabled) m.name else trf("{name} (off)", "name" to m.name),
+                style = MaterialTheme.typography.titleSmall,
+                fontStyle = if (m.enabled) FontStyle.Normal else FontStyle.Italic,
+            )
+            CheckRow(tr("On"), m.enabled) { set(mapOf("enabled" to it)) }
+            if (m.type == "mirror") {
+                Text(tr("Mirror across"), style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("X", "Y", "Z").forEachIndexed { a, axis ->
+                        CheckRow(axis, m.axes[a], trf("Mirror across {axis}", "axis" to axis)) {
+                            set(mapOf("axes" to m.axes.toMutableList().also { list -> list[a] = it }))
+                        }
+                    }
+                }
+                CheckRow(tr("Join the halves where they meet"), m.merge) { set(mapOf("merge" to it)) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (i == 0) TextButton({ run("modifier.apply", mapOf("id" to o.id)) }, enabled = m.enabled) { Text(tr("Apply")) }
+                if (i > 0) TextButton({ run("modifier.move", mapOf("id" to o.id, "index" to i, "to" to i - 1)) }) { Text(tr("Move up")) }
+                if (i < o.modifiers.size - 1) TextButton({ run("modifier.move", mapOf("id" to o.id, "index" to i, "to" to i + 1)) }) { Text(tr("Move down")) }
+                TextButton({ run("modifier.remove", mapOf("id" to o.id, "index" to i)) }) { Text(tr("Remove")) }
+            }
+        }
+    }
+    TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "mirror")) }) { Text(tr("Add mirror")) }
+}
+
+/** A tick box and its [label], toggled together by a tap, Space or Enter; its accessible name starts with [label]. */
+@Composable
+private fun CheckRow(label: String, checked: Boolean, name: String = label, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = onChange).semantics { contentDescription = name }.padding(end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked, onCheckedChange = null)
+        Text(label, style = MaterialTheme.typography.bodySmall)
     }
 }
 
