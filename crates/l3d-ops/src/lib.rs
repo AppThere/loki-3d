@@ -1,16 +1,18 @@
 //! Edit tools on the editable mesh: extrude, inset, bevel, loop cut, knife, bridge, merge, spin and UV seams.
 //!
-//! Written so far: [`extrude_faces`], [`inset_faces`], [`loop_cut`], [`bevel_edges`], [`knife`] and [`bridge_edges`]. The rest come later in phase 2 of the plan.
+//! Written so far: [`extrude_faces`], [`inset_faces`], [`loop_cut`], [`bevel_edges`], [`knife`], [`bridge_edges`] and [`merge_verts`]. The rest come later in phase 2 of the plan.
 
 mod bevel;
 mod bridge;
 mod knife;
+mod merge;
 
 use std::collections::{HashMap, HashSet};
 
 pub use bevel::{Beveled, bevel_edges};
 pub use bridge::{Bridged, MAX_BRIDGE_VERTS, bridge_edges};
 pub use knife::{Knifed, knife};
+pub use merge::{MAX_MERGE_VERTS, Merged, groups_by_distance, merge_verts};
 
 use glam::Vec3;
 use l3d_mesh::{EdgeId, EditMesh, FaceId, VertId};

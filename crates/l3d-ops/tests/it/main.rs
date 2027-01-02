@@ -2,7 +2,7 @@
 
 use glam::{Mat4, Vec3};
 use l3d_mesh::{EdgeId, EditMesh, Element, FaceId, shapes};
-use l3d_ops::{MAX_LOOP_CUTS, bevel_edges, bridge_edges, extrude_faces, inset_faces, knife, loop_cut};
+use l3d_ops::{MAX_LOOP_CUTS, bevel_edges, bridge_edges, extrude_faces, groups_by_distance, inset_faces, knife, loop_cut, merge_verts};
 
 /// The face whose centre lies furthest along `way`.
 fn face_towards(mesh: &EditMesh, way: Vec3) -> Option<FaceId> {
@@ -449,4 +449,129 @@ fn a_bridge_needs_two_matching_runs_of_open_edges() {
     let all: Vec<EdgeId> = shapes_apart.edges().collect();
     assert!(bridge_edges(&mut shapes_apart, &all).is_err(), "three corners can't pair with four");
     assert_eq!((copy.face_count(), plane.face_count(), shapes_apart.face_count()), (6, 1, 2), "a refusal changes nothing");
+}
+
+/// The vertices of `mesh` whose place lies more than half way along `way`.
+fn verts_towards(mesh: &EditMesh, way: Vec3) -> Vec<l3d_mesh::VertId> {
+    let mut verts: Vec<_> = mesh.verts().filter(|v| mesh.position(*v).is_some_and(|p| p.dot(way) > 0.5)).collect();
+    verts.sort();
+    verts
+}
+
+#[test]
+fn merging_the_top_corners_of_a_cube_at_their_centre_makes_a_closed_pyramid() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let top = verts_towards(&mesh, Vec3::Y);
+    let centre = top.iter().filter_map(|v| mesh.position(*v)).sum::<Vec3>() / top.len() as f32;
+    let out = merge_verts(&mut mesh, std::slice::from_ref(&top), &[centre]).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.removed, top.len() - 1);
+    assert_eq!(mesh.position(out.verts[0]), Some(centre), "the kept vertex moved to the centre");
+    assert_eq!((mesh.vert_count(), mesh.face_count()), (5, 5), "four triangles on the bottom square, the top face gone");
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "the pyramid is closed");
+    assert!(one_outside(&mesh) && faces_point_out(&mesh), "the sides still face out");
+}
+
+#[test]
+fn merging_the_ends_of_an_edge_turns_its_two_faces_into_triangles() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let e = edge_along(&mesh, Vec3::X).unwrap();
+    let [a, b] = mesh.edge_verts(e).unwrap();
+    let middle = (mesh.position(a).unwrap() + mesh.position(b).unwrap()) / 2.0;
+    let (edges, faces) = (mesh.edge_count(), mesh.face_count());
+    merge_verts(&mut mesh, &[vec![a, b]], &[middle]).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(mesh.edge_count(), edges - 1, "the edge shrank away");
+    assert_eq!(mesh.face_count(), faces, "no face went");
+    assert_eq!(mesh.faces().filter(|f| mesh.face_len(*f) == Some(3)).count(), 2, "the faces on the edge are now triangles");
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2) && one_outside(&mesh));
+}
+
+#[test]
+fn merging_by_distance_welds_a_seam_and_coincident_faces_into_one_surface() {
+    // Two squares side by side, each on its own vertices, and a third laid over the second the other way up.
+    let at = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+    let positions = vec![
+        at(0.0, 0.0),
+        at(0.0, 1.0),
+        at(1.0, 1.0),
+        at(1.0, 0.0),
+        at(1.0, 0.0),
+        at(1.0, 1.0),
+        at(2.0, 1.0),
+        at(2.0, 0.0),
+        at(1.0, 0.0),
+        at(2.0, 0.0),
+        at(2.0, 1.0),
+        at(1.0, 1.0),
+    ];
+    let mut mesh = EditMesh::from_polygons(&positions, &[vec![0, 1, 2, 3], vec![4, 5, 6, 7], vec![8, 9, 10, 11]]).unwrap();
+    let all: Vec<_> = mesh.verts().collect();
+    let (groups, centres) = groups_by_distance(&mesh, &all, 0.001, |p| p).unwrap();
+    let out = merge_verts(&mut mesh, &groups, &centres).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.removed, 6, "the seam's two pairs and the laid-over square's four corners joined");
+    assert_eq!((mesh.vert_count(), mesh.face_count()), (6, 2), "the laid-over square became the one under it");
+    assert!(mesh.edges().any(|e| mesh.edge_faces(e).len() == 2), "the squares now share the seam");
+    assert!(one_outside(&mesh), "both squares face the same way");
+
+    let near = groups_by_distance(&shapes::cube(2.0).unwrap(), &all_verts(&shapes::cube(2.0).unwrap()), 0.5, |p| p).unwrap();
+    assert!(near.0.is_empty(), "corners further apart than the distance stay apart");
+    let scaled = groups_by_distance(&shapes::cube(2.0).unwrap(), &all_verts(&shapes::cube(2.0).unwrap()), 0.5, |p| p * 0.1).unwrap();
+    assert_eq!(scaled.0.len(), 1, "measured where the caller places them, the shrunken corners are all within reach");
+}
+
+fn all_verts(mesh: &EditMesh) -> Vec<l3d_mesh::VertId> {
+    mesh.verts().collect()
+}
+
+#[test]
+fn merging_across_a_face_splits_it_where_it_would_pass_a_vertex_twice() {
+    // A strip of three squares; merging the far corners of the middle square pinches it to nothing and leaves the two
+    // ends joined at one vertex.
+    let mut mesh = shapes::grid(3.0, 3, 1).unwrap();
+    let mut middle: Vec<_> = mesh.faces().collect();
+    middle.sort_by(|a, b| mesh.face_center(*a).unwrap().x.abs().total_cmp(&mesh.face_center(*b).unwrap().x.abs()));
+    let corners = mesh.face_verts(middle[0]);
+    let (a, c) = (corners[0], corners[2]);
+    let to = mesh.position(a).unwrap();
+    merge_verts(&mut mesh, &[vec![a, c]], &[to]).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(mesh.face_count(), 2, "the middle square went");
+    assert!(mesh.faces().all(|f| mesh.face_len(f) == Some(4) || mesh.face_len(f) == Some(3)));
+    for f in mesh.faces() {
+        let corners = mesh.face_verts(f);
+        let distinct: std::collections::HashSet<_> = corners.iter().collect();
+        assert_eq!(distinct.len(), corners.len(), "no face passes a vertex twice");
+    }
+}
+
+#[test]
+fn any_two_vertices_of_a_sphere_merge_into_a_sound_mesh() {
+    let base = shapes::ico_sphere(1.0, 1).unwrap();
+    let verts = all_verts(&base);
+    for (i, &a) in verts.iter().enumerate() {
+        for &b in verts.iter().skip(i + 1).step_by(3) {
+            let mut mesh = base.clone();
+            let to = mesh.position(a).unwrap();
+            merge_verts(&mut mesh, &[vec![a, b]], &[to]).unwrap();
+            mesh.validate().unwrap();
+            assert!(mesh.vert_count() < base.vert_count());
+        }
+    }
+}
+
+#[test]
+fn a_merge_needs_distinct_groups_a_place_for_each_and_a_sensible_distance() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let verts = all_verts(&mesh);
+    let before = (mesh.vert_count(), mesh.edge_count(), mesh.face_count());
+    assert!(merge_verts(&mut mesh, &[vec![verts[0], verts[1]], vec![verts[1], verts[2]]], &[Vec3::ZERO; 2]).is_err(), "a vertex in two groups");
+    assert!(merge_verts(&mut mesh, &[vec![]], &[Vec3::ZERO]).is_err(), "an empty group");
+    assert!(merge_verts(&mut mesh, &[vec![verts[0], verts[1]]], &[]).is_err(), "no place to merge at");
+    assert!(merge_verts(&mut mesh, &[vec![verts[0], verts[1]]], &[Vec3::NAN]).is_err(), "a place that isn't a point");
+    assert_eq!((mesh.vert_count(), mesh.edge_count(), mesh.face_count()), before, "refusals change nothing");
+    for d in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert!(groups_by_distance(&mesh, &verts, d, |p| p).is_err(), "distance {d}");
+    }
 }

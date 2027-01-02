@@ -677,6 +677,32 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "mesh.mergeAtCentre",
+        label: "Merge at Centre",
+        menu: "Mesh/Merge/At Centre",
+        shortcut: "",
+        params: "none (merges every vertex the selection covers into one at their centre; faces that close up go)",
+        enabled: Session::can_merge_at_centre,
+        undo: Some("Merge"),
+        run: |s, _| s.merge_at_centre(),
+    },
+    CommandSpec {
+        id: "mesh.mergeByDistance",
+        label: "Merge by Distance",
+        menu: "Mesh/Merge/By Distance",
+        shortcut: "",
+        params: "distance: number (metres in the world; vertices this close, or joined by a chain of vertices this close, become one at their centre; default 0.001). Works on the selected vertices, or every vertex when nothing is selected",
+        enabled: Session::can_merge_by_distance,
+        undo: Some("Merge by Distance"),
+        run: |s, p| {
+            let distance = match p.get("distance") {
+                None => 0.001,
+                Some(v) => v.as_f64().filter(|n| n.is_finite() && *n > 0.0).ok_or("distance must be a positive number")? as f32,
+            };
+            s.merge_by_distance(distance)
+        },
+    },
+    CommandSpec {
         id: "mesh.bridge",
         label: "Bridge",
         menu: "Mesh/Bridge",

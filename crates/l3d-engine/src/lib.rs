@@ -53,7 +53,7 @@
 //! selects the new ring; `mesh.bevel` cuts off the selected edges with a new face each, and selects those;
 //! `mesh.knife` cuts faces along a straight line across the view, which the knife tool draws with a drag, and selects
 //! the new edges; `mesh.bridge` joins two runs of border edges, or the outlines of two selected faces it takes out,
-//! with a band of faces, and selects it. A mesh
+//! with a band of faces, and selects it; `mesh.mergeAtCentre` and `mesh.mergeByDistance` join vertices into one. A mesh
 //! changed in Edit mode keeps its polygons from then on, and one read from a file is written
 //! from them in place of the file's own copy.
 //!
