@@ -109,6 +109,22 @@ class SceneClientTest {
     }
 
     @Test
+    fun aBooleanNamesItsOtherMeshAndCutsWithIt() {
+        val engine = assertNotNull(openEngine(), "the engine library did not load")
+        SceneClient(engine).use { c ->
+            c.execute("object.addCube")
+            c.execute("object.addCube")
+            val (body, cutter) = c.read().objects
+            c.execute("object.move", paramsJson(mapOf("ids" to listOf(cutter.id), "by" to listOf(1.0, 1.0, 1.0))))
+            c.execute("modifier.add", paramsJson(mapOf("id" to body.id, "type" to "boolean", "settings" to mapOf("object" to cutter.id))))
+            val cut = c.read().objects.first { it.id == body.id }
+            assertEquals(cutter.id, cut.modifiers.single().objectId)
+            assertEquals("difference", cut.modifiers.single().operation)
+            assertTrue((cut.triangles ?: 0) > (body.triangles ?: 0), "the cut corner adds faces")
+        }
+    }
+
+    @Test
     fun aSolidifiedPlaneShowsItsThicknessAndDrawsBothSidesAndARim() {
         val engine = assertNotNull(openEngine(), "the engine library did not load")
         SceneClient(engine).use { c ->

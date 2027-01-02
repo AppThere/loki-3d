@@ -1,25 +1,170 @@
 //! Each mesh object's modifier stack: the `modifier.*` commands, and running the stack to make what the views draw.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use l3d_core::Id;
-use l3d_mesh::EditMesh;
-use l3d_modifiers::{MAX_MODIFIERS, Modifier};
+use l3d_core::{Id, Mat4, Vec3};
+use l3d_mesh::{EditMesh, TriMesh};
+use l3d_modifiers::{MAX_MODIFIERS, Modifier, ModifierKind};
 use serde_json::{Value, json};
 
 use crate::Session;
 
+/// One object a stack's boolean modifiers used when the stack last ran: its shape, and where it stood in the mesh's
+/// own space. When either changes, the stack runs again.
+#[derive(Clone, Debug)]
+pub(crate) struct BooleanInput {
+    object: u64,
+    mesh: Option<Arc<TriMesh>>,
+    at: Option<Mat4>,
+}
+
+impl BooleanInput {
+    fn same(&self, other: &Self) -> bool {
+        let mesh = match (&self.mesh, &other.mesh) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.object == other.object && mesh && self.at == other.at
+    }
+
+    /// The object's triangles placed in the mesh's space, facing out there too.
+    fn triangles(&self) -> Option<Vec<[Vec3; 3]>> {
+        let (mesh, at) = (self.mesh.as_ref()?, self.at?);
+        // A mirroring placement turns the triangles inside out, so their corners go the other way round.
+        let flip = at.determinant() < 0.0;
+        let point = |i: u32| mesh.positions.get(i as usize).map(|p| at.transform_point3(*p));
+        Some(
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter_map(|&[a, b, c]| if flip { Some([point(a)?, point(c)?, point(b)?]) } else { Some([point(a)?, point(b)?, point(c)?]) })
+                .collect(),
+        )
+    }
+}
+
 impl Session {
+    /// Where object `other` stands in object `id`'s own space, if both are in the scene and `id`'s placement can be
+    /// undone (a scale of zero can't).
+    fn placed_in(&self, id: Id, other: Id) -> Option<Mat4> {
+        let own = self.scene.world_matrix(id)?;
+        let det = own.determinant();
+        if !det.is_finite() || det.abs() <= f32::MIN_POSITIVE {
+            return None;
+        }
+        Some(own.inverse() * self.scene.world_matrix(other)?)
+    }
+
+    /// The objects object `id`'s boolean modifiers use, as they stand now.
+    fn boolean_inputs_now(&self, id: Id) -> Vec<BooleanInput> {
+        let objects = self.modifiers.get(&id).map(|s| l3d_modifiers::operands(s)).unwrap_or_default();
+        objects
+            .into_iter()
+            .map(|object| {
+                let other = Id::from_raw(object);
+                let usable = other != id;
+                BooleanInput {
+                    object,
+                    mesh: if usable { self.meshes.get(&other).cloned() } else { None },
+                    at: if usable { self.placed_in(id, other) } else { None },
+                }
+            })
+            .collect()
+    }
+
+    /// Runs again each stack whose boolean modifiers use an object that moved or changed shape since the stack last
+    /// ran, the objects they use first, so a mesh follows what cuts it. A stack that can't run now is refused, with
+    /// its reason.
+    pub(crate) fn refresh_booleans(&mut self) -> Result<(), String> {
+        let users: Vec<Id> = self.modifiers.iter().filter(|(_, s)| !l3d_modifiers::operands(s).is_empty()).map(|(id, _)| *id).collect();
+        self.boolean_inputs.retain(|id, _| users.contains(id));
+        let mut order = Vec::with_capacity(users.len());
+        let (mut seen, mut done) = (HashSet::new(), HashSet::new());
+        for &start in &users {
+            let mut work = vec![(start, false)];
+            while let Some((id, finished)) = work.pop() {
+                if finished {
+                    if done.insert(id) {
+                        order.push(id);
+                    }
+                    continue;
+                }
+                // Met again before it is finished means the objects use each other; the loop is left where it is.
+                if !seen.insert(id) {
+                    continue;
+                }
+                work.push((id, true));
+                for object in self.modifiers.get(&id).map(|s| l3d_modifiers::operands(s)).unwrap_or_default() {
+                    let other = Id::from_raw(object);
+                    if users.contains(&other) && !seen.contains(&other) {
+                        work.push((other, false));
+                    }
+                }
+            }
+        }
+        for id in order {
+            let now = self.boolean_inputs_now(id);
+            let unchanged = self.boolean_inputs.get(&id).is_some_and(|old| old.len() == now.len() && old.iter().zip(&now).all(|(a, b)| a.same(b)));
+            if !unchanged {
+                self.run_stack(id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether object `from`'s boolean modifiers use object `target`, directly or through the objects they use.
+    fn uses(&self, from: Id, target: Id) -> bool {
+        let mut work = vec![from];
+        let mut seen = HashSet::new();
+        while let Some(id) = work.pop() {
+            if id == target {
+                return true;
+            }
+            if seen.insert(id) {
+                work.extend(self.modifiers.get(&id).map(|s| l3d_modifiers::operands(s)).unwrap_or_default().into_iter().map(Id::from_raw));
+            }
+        }
+        false
+    }
+
+    /// Why object `id`'s `modifier` can't use the object it names, if it can't: the object must be another mesh, and
+    /// one that doesn't already use `id` through its own booleans.
+    fn check_operand(&self, id: Id, modifier: &Modifier) -> Result<(), String> {
+        let ModifierKind::Boolean(l3d_modifiers::Boolean { object: Some(object), .. }) = modifier.kind else { return Ok(()) };
+        let other = Id::from_raw(object);
+        let Some(found) = self.scene.get(other) else { return Err(format!("there is no object {object}")) };
+        if other == id {
+            return Err("a mesh can't be cut with itself; pick another object".to_owned());
+        }
+        if !self.meshes.contains_key(&other) {
+            return Err(format!("{} isn't a mesh, so it can't cut or join", found.name));
+        }
+        if self.uses(other, id) {
+            return Err(format!("{} already uses this object through its own boolean, so each would wait on the other", found.name));
+        }
+        Ok(())
+    }
+
     /// Runs object `id`'s stack over its polygons and keeps the result as what the views draw and the exports write.
     /// An object without a stack draws its polygons as they are. When the stack can't run, nothing changes and the
     /// reason comes back.
     pub(crate) fn run_stack(&mut self, id: Id) -> Result<(), String> {
         let polygons = self.polygons.get(&id).ok_or("only a mesh object made as polygons has modifiers")?;
+        let inputs = self.boolean_inputs_now(id);
+        let given = |object: u64| inputs.iter().find(|i| i.object == object).and_then(BooleanInput::triangles);
         let triangles = match self.modifiers.get(&id).filter(|s| !s.is_empty()) {
-            Some(stack) => l3d_modifiers::evaluate(polygons, stack)?.to_tri_mesh().0,
+            Some(stack) => l3d_modifiers::evaluate_with(polygons, stack, &given)?.to_tri_mesh().0,
             None => polygons.to_tri_mesh().0,
         };
         self.meshes.insert(id, Arc::new(triangles));
+        if inputs.is_empty() {
+            self.boolean_inputs.remove(&id);
+        } else {
+            self.boolean_inputs.insert(id, inputs);
+        }
         Ok(())
     }
 
@@ -111,12 +256,15 @@ impl Session {
     /// `modifier.add`: puts a new modifier of `type` at the bottom of the stack, with any settings given.
     pub(crate) fn add_modifier(&mut self, params: &Value) -> Result<Value, String> {
         let id = self.stack_object(params)?;
-        let kind =
-            params.get("type").and_then(Value::as_str).ok_or("needs the \"type\" of modifier to add: mirror, array, subdivision or solidify")?;
+        let kind = params
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or("needs the \"type\" of modifier to add: mirror, array, subdivision, solidify or boolean")?;
         let mut modifier = Modifier::new(kind)?;
         if let Some(settings) = params.get("settings") {
             modifier.set(settings)?;
         }
+        self.check_operand(id, &modifier)?;
         let mut stack = self.stack_of(id);
         if stack.len() >= MAX_MODIFIERS {
             return Err(format!("an object holds at most {MAX_MODIFIERS} modifiers"));
@@ -132,6 +280,7 @@ impl Session {
         let index = Self::entry(&stack, params, "index")?;
         let settings = params.get("settings").ok_or("needs the \"settings\" to change, as an object")?;
         stack[index].set(settings)?;
+        self.check_operand(id, &stack[index])?;
         self.keep_stack(id, stack)
     }
 
@@ -176,7 +325,9 @@ impl Session {
             return Err(format!("{} is turned off, so applying it would change nothing; turn it on first, or remove it", top.name));
         }
         let polygons = self.polygons.get(&id).ok_or("only a mesh object made as polygons has modifiers")?;
-        let applied = top.apply(polygons)?;
+        let inputs = self.boolean_inputs_now(id);
+        let given = |object: u64| inputs.iter().find(|i| i.object == object).and_then(BooleanInput::triangles);
+        let applied = top.apply_with(polygons, &given)?;
         let old = self.polygons.insert(id, Arc::new(applied));
         let kept = self.keep_stack(id, stack);
         if kept.is_err()

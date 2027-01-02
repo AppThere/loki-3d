@@ -1242,3 +1242,37 @@ fn solidify_then_subdivision_makes_a_smooth_thick_plane() {
     assert!(s.meshes[&plane].triangle_count() > slab, "the slab is smoothed");
     assert!(s.execute("modifier.set", &json!({"index": 0, "settings": {"offset": 3}})).is_err());
 }
+
+fn enclosed(mesh: &TriMesh) -> f32 {
+    let p = |i: u32| mesh.positions[i as usize];
+    mesh.indices.as_chunks::<3>().0.iter().map(|&[a, b, c]| p(a).dot(p(b).cross(p(c))) / 6.0).sum()
+}
+
+#[test]
+fn a_boolean_follows_its_cutter_as_it_moves_and_lets_go_when_it_is_deleted() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    let body = *s.selection.last().unwrap();
+    let whole = enclosed(&s.meshes[&body]);
+    s.execute("object.addCube", &json!({})).unwrap();
+    let cutter = *s.selection.last().unwrap();
+    s.execute("object.move", &json!({"by": [1.0, 1.0, 1.0]})).unwrap();
+
+    let cut = json!({"id": body.get(), "type": "boolean", "settings": {"object": cutter.get()}});
+    s.execute("modifier.add", &cut).unwrap();
+    let corner = enclosed(&s.meshes[&body]);
+    assert!(corner < whole && corner > whole / 2.0, "the cutter takes a corner out");
+
+    s.execute("object.move", &json!({"ids": [cutter.get()], "by": [0.0, 0.0, 5.0]})).unwrap();
+    assert!((enclosed(&s.meshes[&body]) - whole).abs() < whole * 1e-3, "moved away, the cutter takes nothing");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!((enclosed(&s.meshes[&body]) - corner).abs() < whole * 1e-3, "undo puts the cut back");
+
+    assert!(s.execute("modifier.add", &json!({"id": body.get(), "type": "boolean", "settings": {"object": body.get()}})).is_err());
+    let back = json!({"id": cutter.get(), "type": "boolean", "settings": {"object": body.get()}});
+    assert!(s.execute("modifier.add", &back).is_err(), "two objects can't cut each other");
+
+    s.execute("object.delete", &json!({"id": cutter.get()})).unwrap();
+    assert!((enclosed(&s.meshes[&body]) - whole).abs() < whole * 1e-3, "with the cutter gone the body is whole again");
+    assert_eq!(s.stack_json(body)["modifiers"][0]["object"], cutter.get(), "the modifier keeps its setting");
+}

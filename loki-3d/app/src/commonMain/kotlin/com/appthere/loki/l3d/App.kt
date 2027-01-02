@@ -205,7 +205,10 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
     }
     val properties = DockPanel("properties", tr("Properties"), Lucide.SlidersHorizontal) { modifier ->
         val active = state.objects.firstOrNull { it.id == state.active && it.selected }
-        Properties(active, state.objects.count { it.selected }, run = { command, params -> run(command, params) }, modifier)
+        Properties(
+            active, state.objects.count { it.selected }, run = { command, params -> run(command, params) }, modifier,
+            meshes = state.objects.filter { it.kind == "mesh" },
+        )
     }
     val history = DockPanel("history", tr("History"), Lucide.History) { modifier ->
         History(

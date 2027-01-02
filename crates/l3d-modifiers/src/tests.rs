@@ -257,3 +257,62 @@ fn solidifying_a_closed_box_adds_an_inner_shell_and_no_rim() {
     assert_eq!(d, before);
     assert_eq!(Modifier::from_json(&d.to_json()).unwrap(), d);
 }
+
+fn volume(mesh: &l3d_mesh::EditMesh) -> f32 {
+    let (t, _) = mesh.to_tri_mesh();
+    t.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[a, b, c]| t.positions[a as usize].dot(t.positions[b as usize].cross(t.positions[c as usize])) / 6.0)
+        .sum()
+}
+
+/// A box's surface as triangles, from `lo` to `hi`, facing out.
+fn box_triangles(lo: Vec3, hi: Vec3) -> Vec<[Vec3; 3]> {
+    let (t, _) = cube_cage().to_tri_mesh();
+    let place = |p: Vec3| lo + (p + Vec3::ONE) / 2.0 * (hi - lo);
+    t.indices.as_chunks::<3>().0.iter().map(|&[a, b, c]| [a, b, c].map(|i| place(t.positions[i as usize]))).collect()
+}
+
+#[test]
+fn a_box_cut_from_a_corner_of_a_cube_leaves_what_the_overlap_doesnt_take() {
+    let cube = cube_cage();
+    let whole = volume(&cube);
+    let cutter = box_triangles(Vec3::splat(0.0), Vec3::splat(2.0));
+    let apart = |op| boolean_solids(&cube, &cutter, op).unwrap();
+    let (difference, union, intersect) = (apart(Operation::Difference), apart(Operation::Union), apart(Operation::Intersect));
+    let (d, u, i) = (volume(&difference), volume(&union), volume(&intersect));
+    assert!(i > 0.0 && d > 0.0 && d < whole && u > whole, "cutting takes some away and joining adds some");
+    assert!((d + i - whole).abs() < whole * 1e-3, "what is cut away is what the two share");
+    assert!((u - (whole + whole - i)).abs() < whole * 1e-3, "joining counts the shared part once");
+    for mesh in [&difference, &union, &intersect] {
+        mesh.validate().unwrap();
+    }
+
+    let far = box_triangles(Vec3::splat(5.0), Vec3::splat(6.0));
+    assert!((volume(&boolean_solids(&cube, &far, Operation::Difference).unwrap()) - whole).abs() < 1e-4, "a cutter that misses takes nothing");
+    assert_eq!(boolean_solids(&cube, &far, Operation::Intersect).unwrap().face_count(), 0, "two shapes apart share nothing");
+}
+
+#[test]
+fn a_boolean_uses_the_object_the_stack_is_given_and_changes_nothing_without_one() {
+    let mut b = Modifier::new("boolean").unwrap();
+    let cube = cube_cage();
+    assert_eq!(evaluate(&cube, std::slice::from_ref(&b)).unwrap().face_count(), cube.face_count(), "no object, no change");
+    b.set(&serde_json::json!({"object": 7})).unwrap();
+    assert_eq!(operands(std::slice::from_ref(&b)), vec![7]);
+    let hole = box_triangles(Vec3::new(-0.5, -0.5, -2.0), Vec3::new(0.5, 0.5, 2.0));
+    let given = |id: u64| (id == 7).then(|| hole.clone());
+    let drilled = evaluate_with(&cube, std::slice::from_ref(&b), &given).unwrap();
+    assert!((volume(&cube) - volume(&drilled) - 2.0).abs() < 1e-2, "a square hole one wide goes right through");
+    assert!(evaluate_with(&cube, std::slice::from_ref(&b), &|_| None).unwrap().face_count() == cube.face_count(), "a missing object changes nothing");
+
+    let before = b.clone();
+    assert!(b.set(&serde_json::json!({"operation": "subtract"})).is_err());
+    assert!(b.set(&serde_json::json!({"operation": "union", "object": 0})).is_err());
+    assert_eq!(b, before);
+    b.set(&serde_json::json!({"operation": "intersect", "object": null})).unwrap();
+    assert!(operands(std::slice::from_ref(&b)).is_empty());
+    assert_eq!(Modifier::from_json(&b.to_json()).unwrap(), b);
+}

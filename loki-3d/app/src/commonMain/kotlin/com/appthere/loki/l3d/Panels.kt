@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,6 +23,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -111,7 +113,13 @@ private const val MAX_INDENT = 6
  * Done is pressed, one undo step each; a value the engine refuses (a scale of 0) shows in the status bar.
  */
 @Composable
-internal fun Properties(active: SceneObject?, selectedCount: Int, run: (String, Map<String, Any>) -> Unit, modifier: Modifier) {
+internal fun Properties(
+    active: SceneObject?,
+    selectedCount: Int,
+    run: (String, Map<String, Any>) -> Unit,
+    modifier: Modifier,
+    meshes: List<SceneObject> = emptyList(),
+) {
     if (active == null) {
         Column(modifier.fillMaxSize().padding(12.dp)) {
             Text(tr("Select an object to see its name and place."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -133,7 +141,7 @@ internal fun Properties(active: SceneObject?, selectedCount: Int, run: (String, 
         Vec3Fields(active.id, tr("Position"), active.translation, "") { run("object.setTransform", mapOf("id" to active.id, "translation" to it)) }
         Vec3Fields(active.id, tr("Rotation"), active.rotation, "°") { run("object.setTransform", mapOf("id" to active.id, "rotation" to it)) }
         Vec3Fields(active.id, tr("Scale"), active.scale, "") { run("object.setTransform", mapOf("id" to active.id, "scale" to it)) }
-        if (active.kind == "mesh") Modifiers(active, run)
+        if (active.kind == "mesh") Modifiers(active, meshes.filter { it.id != active.id }, run)
     }
 }
 
@@ -142,7 +150,7 @@ internal fun Properties(active: SceneObject?, selectedCount: Int, run: (String, 
  * polygons stay as they are, and the views show what the stack makes of them.
  */
 @Composable
-private fun Modifiers(o: SceneObject, run: (String, Map<String, Any>) -> Unit) {
+private fun Modifiers(o: SceneObject, others: List<SceneObject>, run: (String, Map<String, Any>) -> Unit) {
     Text(tr("Modifiers"), style = MaterialTheme.typography.labelLarge)
     if (o.modifiers.isEmpty()) {
         Text(
@@ -192,6 +200,19 @@ private fun Modifiers(o: SceneObject, run: (String, Map<String, Any>) -> Unit) {
                 }
                 CheckRow(tr("Close the open edges"), m.rim) { set(mapOf("rim" to it)) }
             }
+            if (m.type == "boolean") {
+                Text(tr("Keep"), style = MaterialTheme.typography.bodySmall)
+                listOf("difference" to tr("The mesh with the other cut out"), "union" to tr("Both joined"), "intersect" to tr("Only what both fill"))
+                    .forEach { (operation, label) -> ChoiceRow(label, m.operation == operation) { set(mapOf("operation" to operation)) } }
+                Text(tr("Other mesh"), style = MaterialTheme.typography.bodySmall)
+                if (others.isEmpty()) {
+                    Text(tr("Add another mesh to cut with or join."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                others.forEach { other -> ChoiceRow(other.name, m.objectId == other.id) { set(mapOf("object" to other.id)) } }
+                if (m.objectId != null && others.none { it.id == m.objectId }) {
+                    Text(tr("The mesh it used is gone, so it changes nothing."), style = MaterialTheme.typography.bodySmall, fontStyle = FontStyle.Italic)
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (i == 0) TextButton({ run("modifier.apply", mapOf("id" to o.id)) }, enabled = m.enabled) { Text(tr("Apply")) }
                 if (i > 0) TextButton({ run("modifier.move", mapOf("id" to o.id, "index" to i, "to" to i - 1)) }) { Text(tr("Move up")) }
@@ -205,6 +226,19 @@ private fun Modifiers(o: SceneObject, run: (String, Map<String, Any>) -> Unit) {
         TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "array")) }) { Text(tr("Add array")) }
         TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "subdivision")) }) { Text(tr("Add subdivision")) }
         TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "solidify")) }) { Text(tr("Add solidify")) }
+        TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "boolean")) }) { Text(tr("Add boolean")) }
+    }
+}
+
+/** A round choice and its [label], picked by a tap, Space or Enter; one of a group, its accessible name is [label]. */
+@Composable
+private fun ChoiceRow(label: String, picked: Boolean, onPick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().selectable(picked, role = Role.RadioButton, onClick = onPick).padding(end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(picked, onClick = null)
+        Text(label, style = MaterialTheme.typography.bodySmall)
     }
 }
 
