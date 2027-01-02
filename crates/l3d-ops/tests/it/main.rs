@@ -1,8 +1,8 @@
 //! The edit tools, on meshes built from the starting shapes.
 
 use glam::{Mat4, Vec3};
-use l3d_mesh::{EditMesh, Element, FaceId, shapes};
-use l3d_ops::{extrude_faces, inset_faces};
+use l3d_mesh::{EdgeId, EditMesh, Element, FaceId, shapes};
+use l3d_ops::{MAX_LOOP_CUTS, extrude_faces, inset_faces, loop_cut};
 
 /// The face whose centre lies furthest along `way`.
 fn face_towards(mesh: &EditMesh, way: Vec3) -> Option<FaceId> {
@@ -139,4 +139,76 @@ fn an_inset_needs_a_border_faces_and_a_thickness_above_nothing() {
     let all: Vec<FaceId> = mesh.faces().collect();
     assert!(inset_faces(&mut mesh, &all, 0.1).is_err(), "a whole cube has no edge to inset from");
     assert_eq!(mesh.to_polygons(), before);
+}
+
+/// An edge whose ends differ most along `way`, as a sloped or upright edge would.
+fn edge_along(mesh: &EditMesh, way: Vec3) -> Option<EdgeId> {
+    let reach = |e: EdgeId| mesh.edge_verts(e).and_then(|[a, b]| Some((mesh.position(a)? - mesh.position(b)?).dot(way).abs())).unwrap_or(0.0);
+    let mut edges: Vec<EdgeId> = mesh.edges().collect();
+    edges.sort_by(|a, b| reach(*a).total_cmp(&reach(*b)));
+    edges.last().copied()
+}
+
+#[test]
+fn a_loop_cut_round_a_cube_closes_and_splits_each_side_into_even_strips() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let upright = edge_along(&mesh, Vec3::Y).unwrap();
+    let faces = mesh.face_count();
+    let out = loop_cut(&mut mesh, upright, 2).unwrap();
+    mesh.validate().unwrap();
+    assert!(out.closed, "the ring runs round the four sides and back");
+    assert_eq!((out.verts.len(), out.edges.len()), (8, 8), "two new vertices on each upright edge, joined round");
+    assert_eq!(mesh.face_count(), faces + 8, "each side became three strips");
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "the solid stays closed");
+    let mut heights: Vec<f32> = out.verts.iter().filter_map(|v| mesh.position(*v)).map(|p| p.y).collect();
+    heights.sort_by(f32::total_cmp);
+    assert!(heights[0] > -1.0 && heights[7] < 1.0, "the cuts lie between the top and the bottom");
+    assert!((heights[3] - heights[0]) < 1e-4 && (heights[7] - heights[4]) < 1e-4, "each cut is level");
+    let (low, high) = (heights[0] + 1.0, heights[4] - heights[0]);
+    assert!((low - high).abs() < 1e-4 && (1.0 - heights[7] - high).abs() < 1e-4, "the strips are even");
+    for e in &out.edges {
+        let [a, b] = mesh.edge_verts(*e).unwrap();
+        assert!((mesh.position(a).unwrap().y - mesh.position(b).unwrap().y).abs() < 1e-4, "a ring edge runs level");
+    }
+}
+
+#[test]
+fn a_loop_cut_stops_at_a_cap_and_the_cap_keeps_the_new_vertices() {
+    let mut mesh = shapes::cylinder(1.0, 2.0, 8).unwrap();
+    let top = face_towards(&mesh, Vec3::Y).unwrap();
+    let corners = mesh.face_len(top).unwrap();
+    let rim = mesh.face_edges(top)[0];
+    let out = loop_cut(&mut mesh, rim, 3).unwrap();
+    mesh.validate().unwrap();
+    assert!(!out.closed, "the ring runs down one side and stops at the caps");
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "the caps stay joined, so the solid stays closed");
+    let caps: Vec<usize> = [Vec3::Y, -Vec3::Y].iter().filter_map(|w| face_towards(&mesh, *w)).filter_map(|f| mesh.face_len(f)).collect();
+    assert_eq!(caps, vec![corners + 3, corners + 3], "each cap gained the cuts on its edge");
+}
+
+#[test]
+fn a_loop_cut_on_a_grid_runs_border_to_border() {
+    let mut mesh = shapes::grid(2.0, 4, 4).unwrap();
+    let edge = edge_along(&mesh, Vec3::Z).unwrap();
+    let (faces, open) = (mesh.face_count(), edge_uses(&mesh).iter().filter(|n| **n == 1).count());
+    let out = loop_cut(&mut mesh, edge, 1).unwrap();
+    mesh.validate().unwrap();
+    assert!(!out.closed);
+    assert!(mesh.face_count() > faces, "the ring's faces were split");
+    assert_eq!(edge_uses(&mesh).iter().filter(|n| **n == 1).count(), open + 2, "the ring's two border edges were split in two");
+}
+
+#[test]
+fn a_loop_cut_needs_four_sided_faces_and_a_sensible_count() {
+    let cone = shapes::cone(1.0, 2.0, 8).unwrap();
+    let side = edge_along(&cone, Vec3::Y).unwrap();
+    let mut copy = cone.clone();
+    assert!(loop_cut(&mut copy, side, 1).is_err(), "a cone's sides are three-sided");
+    let cube = shapes::cube(2.0).unwrap();
+    let edge = cube.edges().next().unwrap();
+    for cuts in [0, MAX_LOOP_CUTS + 1] {
+        let mut copy = cube.clone();
+        assert!(loop_cut(&mut copy, edge, cuts).is_err(), "{cuts} cuts are refused");
+        assert_eq!(copy.face_count(), cube.face_count(), "a refusal changes nothing");
+    }
 }

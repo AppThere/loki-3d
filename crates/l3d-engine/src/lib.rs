@@ -49,7 +49,8 @@
 //! the handles sit in the middle of the selected elements and drag them, and `mesh.move`, `mesh.rotate` and
 //! `mesh.scale` do the same by numbers. `mesh.extrude` pulls the selected faces out into new ones joined to the
 //! rest by new side faces, and selects them; `mesh.inset` shrinks them inside a rim of new faces, and selects the
-//! smaller faces. A mesh changed in Edit mode keeps its polygons from then on, and one read from a file is written
+//! smaller faces; `mesh.loopCut` cuts the ring of four-sided faces across one selected edge into even strips, and
+//! selects the new ring. A mesh changed in Edit mode keeps its polygons from then on, and one read from a file is written
 //! from them in place of the file's own copy.
 //!
 //! Every command that changes the document is one undo step, and a command that fails changes nothing. Selecting is

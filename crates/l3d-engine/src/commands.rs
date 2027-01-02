@@ -645,6 +645,22 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "mesh.loopCut",
+        label: "Loop Cut",
+        menu: "Mesh/Loop Cut",
+        shortcut: "",
+        params: "cuts: integer (how many evenly spaced cuts to make across the ring of four-sided faces the one selected edge crosses, 1 to 64; default 1)",
+        enabled: |s| s.can_loop_cut().map(|_| ()),
+        undo: Some("Loop Cut"),
+        run: |s, p| {
+            let cuts = match p.get("cuts") {
+                None => 1,
+                Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("cuts must be a whole number from 1 to 64")?,
+            };
+            s.loop_cut(cuts)
+        },
+    },
+    CommandSpec {
         id: "object.move",
         label: "Move",
         menu: "Object/Transform/Move",

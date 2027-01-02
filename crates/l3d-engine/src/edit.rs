@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use l3d_core::{Id, ObjectKind};
 use l3d_core::{Mat4, Vec3};
-use l3d_mesh::{EditMesh, Element, ElementKind, FaceId, TriMesh};
+use l3d_mesh::{EdgeId, EditMesh, Element, ElementKind, FaceId, TriMesh};
 use l3d_render::EditOverlay;
 use serde_json::{Value, json};
 
@@ -216,7 +216,13 @@ impl Session {
     /// pointer picks, so the handles work on them next.
     fn keep_changed_faces(&mut self, object: Id, mesh: EditMesh, faces: &[FaceId]) -> Value {
         let faces: Vec<Element> = faces.iter().map(|f| Element::Face(*f)).collect();
-        let mut selected = mesh.cover(&faces).of(self.element_kind);
+        self.keep_changed(object, mesh, &faces)
+    }
+
+    /// Keeps a tool's changed mesh as a change to the document and selects what covers `elements`, of the kind the
+    /// pointer picks.
+    fn keep_changed(&mut self, object: Id, mesh: EditMesh, elements: &[Element]) -> Value {
+        let mut selected = mesh.cover(elements).of(self.element_kind);
         selected.sort_by_key(|e| e.number());
         self.set_polygons(object, mesh);
         if let Some(edit) = &mut self.edit {
@@ -257,6 +263,25 @@ impl Session {
         }
         let out = l3d_ops::inset_faces(&mut mesh, &faces, local)?;
         Ok(self.keep_changed_faces(object, mesh, &out.faces))
+    }
+
+    /// Why the selection can't be loop cut now, if it can't: the cut starts from one selected edge.
+    pub(crate) fn can_loop_cut(&self) -> Result<EdgeId, String> {
+        match self.editing()?.selected.as_slice() {
+            [Element::Edge(e)] => Ok(*e),
+            _ => Err("select one edge; the loop cut runs round the ring of four-sided faces it crosses".to_owned()),
+        }
+    }
+
+    /// Cuts the ring of four-sided faces that crosses the selected edge into `cuts` + 1 even strips. The new edges
+    /// round the ring become the selection, as what covers them of the kind the pointer picks.
+    pub(crate) fn loop_cut(&mut self, cuts: u32) -> Result<Value, String> {
+        let edge = self.can_loop_cut()?;
+        let edit = self.editing()?;
+        let (object, mut mesh) = (edit.object, EditMesh::clone(&edit.mesh));
+        let out = l3d_ops::loop_cut(&mut mesh, edge, cuts)?;
+        let ring: Vec<Element> = out.edges.iter().map(|e| Element::Edge(*e)).collect();
+        Ok(self.keep_changed(object, mesh, &ring))
     }
 
     /// Replaces object `id`'s polygons, and the triangles cut from them.
