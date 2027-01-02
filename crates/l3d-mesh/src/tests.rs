@@ -173,3 +173,95 @@ fn a_triangle_mesh_comes_in_as_one_closed_surface() {
     let (mesh, skipped) = EditMesh::from_tri_mesh(&broken).unwrap();
     assert_eq!((skipped, mesh.face_count()), (1, sphere.triangle_count()));
 }
+
+/// The volume a closed mesh holds, positive when its faces point out (the divergence theorem over its triangles).
+fn volume(mesh: &EditMesh) -> f32 {
+    let (tris, _) = mesh.to_tri_mesh();
+    tris.indices.chunks(3).map(|t| tris.positions[t[0] as usize].dot(tris.positions[t[1] as usize].cross(tris.positions[t[2] as usize])) / 6.0).sum()
+}
+
+/// Checks that every edge has two faces that pass along it in opposite directions, so the faces agree on which side
+/// is out.
+fn assert_closed_and_consistent(mesh: &EditMesh) {
+    let mut directed = std::collections::HashSet::new();
+    for f in mesh.faces() {
+        let corners = mesh.face_verts(f);
+        for (i, &a) in corners.iter().enumerate() {
+            let b = corners[(i + 1) % corners.len()];
+            assert!(directed.insert((a, b)), "two faces pass along an edge the same way");
+        }
+    }
+    assert!(directed.iter().all(|&(a, b)| directed.contains(&(b, a))), "an edge with a face on one side only");
+}
+
+#[test]
+fn closed_shapes_are_whole_and_face_out() {
+    use shapes::*;
+    let pi = std::f32::consts::PI;
+    // Each shape with the volume of the smooth shape it stands for: a faceted one holds a little less.
+    let cases = [
+        ("cube", cube(2.0).unwrap(), 8.0, 2),
+        ("UV sphere", uv_sphere(1.0, 32, 16).unwrap(), 4.0 / 3.0 * pi, 2),
+        ("ico sphere", ico_sphere(1.0, 3).unwrap(), 4.0 / 3.0 * pi, 2),
+        ("cylinder", cylinder(1.0, 2.0, 32).unwrap(), 2.0 * pi, 2),
+        ("cone", cone(1.0, 2.0, 32).unwrap(), 2.0 * pi / 3.0, 2),
+        ("torus", torus(1.0, 0.25, 48, 12).unwrap(), 2.0 * pi * pi * 0.25 * 0.25, 0),
+    ];
+    for (name, mesh, smooth, euler) in cases {
+        mesh.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_closed_and_consistent(&mesh);
+        let chi = mesh.vert_count() as i64 - mesh.edge_count() as i64 + mesh.face_count() as i64;
+        assert_eq!(chi, euler, "{name} has a hole or a seam");
+        let v = volume(&mesh);
+        assert!(v > 0.9 * smooth && v <= smooth * 1.0001, "{name} holds {v}, against {smooth} for the smooth shape");
+    }
+}
+
+#[test]
+fn round_shapes_are_quads_away_from_their_poles() {
+    let sphere = shapes::uv_sphere(1.0, 12, 6).unwrap();
+    let tris = sphere.faces().filter(|&f| sphere.face_len(f) == Some(3)).count();
+    assert_eq!(tris, 2 * 12, "only the fans at the poles are triangles");
+    assert!(sphere.faces().all(|f| matches!(sphere.face_len(f), Some(3 | 4))));
+    let cylinder = shapes::cylinder(1.0, 1.0, 10).unwrap();
+    assert_eq!(cylinder.faces().filter(|&f| cylinder.face_len(f) == Some(10)).count(), 2, "a face at each end");
+}
+
+#[test]
+fn flat_shapes_face_up_with_a_border() {
+    for (name, mesh) in
+        [("plane", shapes::plane(2.0).unwrap()), ("grid", shapes::grid(2.0, 4, 3).unwrap()), ("circle", shapes::circle(1.0, 16).unwrap())]
+    {
+        mesh.validate().unwrap();
+        assert!(mesh.faces().all(|f| mesh.face_normal(f).unwrap().y > 0.99), "{name} has a face that doesn't face up");
+        assert!(mesh.edges().any(|e| mesh.edge_faces(e).len() == 1), "{name} has no border");
+    }
+    let grid = shapes::grid(2.0, 4, 3).unwrap();
+    assert_eq!(grid.face_count(), 12);
+    // Inside edges are shared; only the rim is a border.
+    let border = grid.edges().filter(|&e| grid.edge_faces(e).len() == 1).count();
+    assert_eq!(border, 2 * (4 + 3));
+}
+
+#[test]
+fn shapes_out_of_range_are_refused() {
+    use shapes::*;
+    assert!(cube(0.0).is_err());
+    assert!(cube(f32::NAN).is_err());
+    assert!(circle(1.0, 2).is_err());
+    assert!(uv_sphere(1.0, MAX_SEGMENTS + 1, 8).is_err());
+    assert!(uv_sphere(1.0, 8, 1).is_err());
+    assert!(ico_sphere(1.0, MAX_ICO_DETAIL + 1).is_err());
+    assert!(grid(1.0, 0, 1).is_err());
+    assert!(torus(1.0, 1.0, 8, 8).is_err(), "a tube as wide as the ring closes the hole");
+    assert!(cone(1.0, -1.0, 8).is_err());
+}
+
+#[test]
+fn polygons_come_back_as_they_went() {
+    let torus = shapes::torus(1.0, 0.3, 8, 6).unwrap();
+    let (points, faces) = torus.to_polygons();
+    let again = EditMesh::from_polygons(&points, &faces).unwrap();
+    assert_eq!((again.vert_count(), again.edge_count(), again.face_count()), (torus.vert_count(), torus.edge_count(), torus.face_count()));
+    assert!((volume(&again) - volume(&torus)).abs() < 1e-5);
+}
