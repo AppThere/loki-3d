@@ -1196,3 +1196,19 @@ fn an_edit_in_edit_mode_runs_the_stack_again() {
     assert!(s.meshes[&cube].triangle_count() >= before + 2 * 2 * 4, "both the extrusion and its mirror are drawn");
     assert!(edit(&mut s)["faces"].as_u64() == u64::try_from(cage).ok(), "Edit mode shows the cage, not the mirror");
 }
+
+#[test]
+fn an_array_repeats_a_cube_and_its_count_can_change_and_be_undone() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    let cube = *s.selection.last().unwrap();
+    let one = s.meshes[&cube].triangle_count();
+    s.execute("modifier.add", &json!({"type": "array", "settings": {"count": 3}})).unwrap();
+    assert_eq!(s.meshes[&cube].triangle_count(), one * 3, "three cubes side by side");
+    assert!(s.execute("modifier.set", &json!({"index": 0, "settings": {"count": 0}})).is_err());
+    s.execute("modifier.set", &json!({"index": 0, "settings": {"count": 5}})).unwrap();
+    assert_eq!(s.meshes[&cube].triangle_count(), one * 5);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.meshes[&cube].triangle_count(), one * 3);
+    assert_eq!(s.call("modifier.list", &json!({})).unwrap()["modifiers"][0]["count"], 3);
+}

@@ -80,4 +80,18 @@ class SceneClientTest {
             assertTrue((mirrored.triangles ?: 0) > (cube.triangles ?: 0), "the mirrored copy is drawn")
         }
     }
+
+    @Test
+    fun anArrayShowsItsCountAndRepeatsTheMesh() {
+        val engine = assertNotNull(openEngine(), "the engine library did not load")
+        SceneClient(engine).use { c ->
+            c.execute("object.addCube")
+            val cube = c.read().objects.single()
+            c.execute("modifier.add", paramsJson(mapOf("id" to cube.id, "type" to "array", "settings" to mapOf("count" to 3, "relative" to listOf(0.0, 1.0, 0.0)))))
+            val array = c.read().objects.single().modifiers.single()
+            assertEquals(3L, array.count)
+            assertEquals(listOf(0.0, 1.0, 0.0), array.relative)
+            assertEquals((cube.triangles ?: 0) * 3, c.read().objects.single().triangles)
+        }
+    }
 }

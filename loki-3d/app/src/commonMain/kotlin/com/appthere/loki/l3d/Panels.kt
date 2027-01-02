@@ -47,6 +47,7 @@ import com.appthere.loki.kit.trf
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Lucide
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 // The dock's panels: the scene's objects as a tree, the picked object's properties, and the undo history. Each
 // change is an engine command, so the CLI and agents can make every change these panels make.
@@ -169,6 +170,14 @@ private fun Modifiers(o: SceneObject, run: (String, Map<String, Any>) -> Unit) {
                 }
                 CheckRow(tr("Join the halves where they meet"), m.merge) { set(mapOf("merge" to it)) }
             }
+            if (m.type == "array") {
+                NumberField(o.id * 1000 + i, tr("Count"), tr("Count of pieces"), m.count.toDouble(), "", Modifier.fillMaxWidth()) {
+                    set(mapOf("count" to it.roundToLong()))
+                }
+                Vec3Fields(o.id * 1000 + i, tr("Shift by size"), m.relative, "") { set(mapOf("relative" to it)) }
+                Vec3Fields(o.id * 1000 + i, tr("Shift by distance"), m.constant, "") { set(mapOf("constant" to it)) }
+                CheckRow(tr("Join copies where they meet"), m.merge) { set(mapOf("merge" to it)) }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (i == 0) TextButton({ run("modifier.apply", mapOf("id" to o.id)) }, enabled = m.enabled) { Text(tr("Apply")) }
                 if (i > 0) TextButton({ run("modifier.move", mapOf("id" to o.id, "index" to i, "to" to i - 1)) }) { Text(tr("Move up")) }
@@ -177,7 +186,10 @@ private fun Modifiers(o: SceneObject, run: (String, Map<String, Any>) -> Unit) {
             }
         }
     }
-    TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "mirror")) }) { Text(tr("Add mirror")) }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "mirror")) }) { Text(tr("Add mirror")) }
+        TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "array")) }) { Text(tr("Add array")) }
+    }
 }
 
 /** A tick box and its [label], toggled together by a tap, Space or Enter; its accessible name starts with [label]. */

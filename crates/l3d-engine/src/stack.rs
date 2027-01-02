@@ -111,7 +111,7 @@ impl Session {
     /// `modifier.add`: puts a new modifier of `type` at the bottom of the stack, with any settings given.
     pub(crate) fn add_modifier(&mut self, params: &Value) -> Result<Value, String> {
         let id = self.stack_object(params)?;
-        let kind = params.get("type").and_then(Value::as_str).ok_or("needs the \"type\" of modifier to add: mirror")?;
+        let kind = params.get("type").and_then(Value::as_str).ok_or("needs the \"type\" of modifier to add: mirror or array")?;
         let mut modifier = Modifier::new(kind)?;
         if let Some(settings) = params.get("settings") {
             modifier.set(settings)?;

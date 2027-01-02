@@ -20,6 +20,37 @@ pub struct Modifier {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModifierKind {
     Mirror(Mirror),
+    Array(Array),
+}
+
+/// The most copies an array makes.
+pub const MAX_ARRAY_COUNT: u32 = 1000;
+
+/// The most points an array's result may hold, so a large count on a large mesh is refused, not run out of memory.
+const MAX_ARRAY_POINTS: usize = 1 << 22;
+
+/// Array: repeats the mesh `count` times, each copy shifted from the one before by `relative` times the size of the
+/// mesh's bounds plus `constant`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Array {
+    /// How many pieces the result has, the original included, from 1 to [`MAX_ARRAY_COUNT`].
+    pub count: u32,
+    /// The shift between copies as a share of the mesh's size along each axis: `[1, 0, 0]` puts each copy just
+    /// past the one before along X.
+    pub relative: [f32; 3],
+    /// A further shift between copies, in the object's own units.
+    pub constant: [f32; 3],
+    /// Whether vertices of a copy within `distance` of a vertex of the copy before are joined to it, so the copies
+    /// make one piece.
+    pub merge: bool,
+    /// How near, in the object's own units, two vertices of neighbouring copies have to be to join.
+    pub distance: f32,
+}
+
+impl Default for Array {
+    fn default() -> Self {
+        Self { count: 2, relative: [1.0, 0.0, 0.0], constant: [0.0; 3], merge: false, distance: 0.001 }
+    }
 }
 
 /// Mirror: adds a copy of the mesh reflected across each chosen plane through the object's own origin.
@@ -45,10 +76,12 @@ impl Modifier {
     pub fn new(kind: &str) -> Result<Self, String> {
         let kind = match kind {
             "mirror" => ModifierKind::Mirror(Mirror::default()),
-            other => return Err(format!("there is no {other:?} modifier; the modifiers so far: mirror")),
+            "array" => ModifierKind::Array(Array::default()),
+            other => return Err(format!("there is no {other:?} modifier; the modifiers so far: mirror, array")),
         };
         let name = match kind {
             ModifierKind::Mirror(_) => "Mirror",
+            ModifierKind::Array(_) => "Array",
         };
         Ok(Self { name: name.to_owned(), enabled: true, kind })
     }
@@ -57,16 +90,21 @@ impl Modifier {
     pub fn type_name(&self) -> &'static str {
         match self.kind {
             ModifierKind::Mirror(_) => "mirror",
+            ModifierKind::Array(_) => "array",
         }
     }
 
     /// The modifier as the command interface and project files write it: `{"type", "name", "enabled", …settings}`.
     pub fn to_json(&self) -> Value {
         let mut out = json!({"type": self.type_name(), "name": self.name, "enabled": self.enabled});
-        if let (Some(fields), ModifierKind::Mirror(m)) = (out.as_object_mut(), &self.kind) {
-            fields.insert("axes".to_owned(), json!(m.axes));
-            fields.insert("merge".to_owned(), json!(m.merge));
-            fields.insert("distance".to_owned(), json!(m.distance));
+        let settings = match &self.kind {
+            ModifierKind::Mirror(m) => json!({"axes": m.axes, "merge": m.merge, "distance": m.distance}),
+            ModifierKind::Array(a) => {
+                json!({"count": a.count, "relative": a.relative, "constant": a.constant, "merge": a.merge, "distance": a.distance})
+            }
+        };
+        if let (Some(fields), Value::Object(settings)) = (out.as_object_mut(), settings) {
+            fields.extend(settings);
         }
         out
     }
@@ -104,11 +142,22 @@ impl Modifier {
                         *slot = v.as_bool().ok_or("axes must be three trues or falses, for X, Y and Z")?;
                     }
                 }
-                ("merge", ModifierKind::Mirror(m)) => m.merge = value.as_bool().ok_or("merge must be true or false")?,
-                ("distance", ModifierKind::Mirror(m)) => {
-                    m.distance =
+                ("merge", ModifierKind::Mirror(Mirror { merge, .. }) | ModifierKind::Array(Array { merge, .. })) => {
+                    *merge = value.as_bool().ok_or("merge must be true or false")?;
+                }
+                ("distance", ModifierKind::Mirror(Mirror { distance, .. }) | ModifierKind::Array(Array { distance, .. })) => {
+                    *distance =
                         value.as_f64().filter(|d| d.is_finite() && *d >= 0.0 && *d <= 1e6).ok_or("distance must be a number from 0 up")? as f32;
                 }
+                ("count", ModifierKind::Array(a)) => {
+                    a.count = value
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|n| (1..=MAX_ARRAY_COUNT).contains(n))
+                        .ok_or_else(|| format!("count must be a whole number from 1 to {MAX_ARRAY_COUNT}"))?;
+                }
+                ("relative", ModifierKind::Array(a)) => a.relative = vec3(value, "relative")?,
+                ("constant", ModifierKind::Array(a)) => a.constant = vec3(value, "constant")?,
                 ("type", _) => return Err("a modifier's type can't change; remove it and add another".to_owned()),
                 (other, _) => return Err(format!("a {} modifier has no setting {other:?}", self.type_name())),
             }
@@ -121,6 +170,7 @@ impl Modifier {
     pub fn apply(&self, mesh: &EditMesh) -> Result<EditMesh, String> {
         match &self.kind {
             ModifierKind::Mirror(m) => mirror(mesh, m),
+            ModifierKind::Array(a) => array(mesh, a),
         }
     }
 }
@@ -166,4 +216,117 @@ pub fn mirror(mesh: &EditMesh, settings: &Mirror) -> Result<EditMesh, String> {
         faces.extend(copies);
     }
     EditMesh::from_polygons(&points, &faces)
+}
+
+/// Three finite numbers no larger than a million either way, as `[x, y, z]`.
+fn vec3(value: &Value, key: &str) -> Result<[f32; 3], String> {
+    let bad = || format!("{key} must be three numbers, as [x, y, z]");
+    let items = value.as_array().filter(|a| a.len() == 3).ok_or_else(bad)?;
+    let mut out = [0.0; 3];
+    for (slot, v) in out.iter_mut().zip(items) {
+        *slot = v.as_f64().filter(|n| n.is_finite() && n.abs() <= 1e6).ok_or_else(bad)? as f32;
+    }
+    Ok(out)
+}
+
+/// The mesh repeated `settings.count` times, each copy shifted from the one before. With `merge` on, each vertex of
+/// a copy that lies within `distance` of a vertex of the copy before is joined to it; a face that joining closes up
+/// goes, and a face both copies share is kept once. Edges that belong to no face are left out of the result.
+pub fn array(mesh: &EditMesh, settings: &Array) -> Result<EditMesh, String> {
+    let (points, faces) = mesh.to_polygons();
+    let count = settings.count.clamp(1, MAX_ARRAY_COUNT) as usize;
+    if points.len().saturating_mul(count) > MAX_ARRAY_POINTS {
+        return Err(format!("{count} copies of {} vertices is more than an array makes", points.len()));
+    }
+    let (lo, hi) = points.iter().fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let size = if points.is_empty() { Vec3::ZERO } else { hi - lo };
+    let step = size * Vec3::from(settings.relative) + Vec3::from(settings.constant);
+
+    let mut out_points: Vec<Vec3> = points.clone();
+    let mut out_faces: Vec<Vec<u32>> = faces.clone();
+    let mut seen: std::collections::HashSet<Vec<u32>> = faces.iter().map(|f| sorted(f)).collect();
+    // Where each point of the copy before landed in the result.
+    let mut before: Vec<u32> = (0..points.len() as u32).collect();
+    for k in 1..count {
+        let shift = step * k as f32;
+        let grid = settings.merge.then(|| Grid::new(&before, &out_points, settings.distance));
+        let mut here = Vec::with_capacity(points.len());
+        for p in &points {
+            let p = *p + shift;
+            let joined = grid.as_ref().and_then(|g| g.nearest(p, &out_points));
+            here.push(match joined {
+                Some(i) => i,
+                None => {
+                    out_points.push(p);
+                    (out_points.len() - 1) as u32
+                }
+            });
+        }
+        for face in &faces {
+            let mut copy: Vec<u32> = face.iter().filter_map(|&i| here.get(i as usize).copied()).collect();
+            copy.dedup();
+            while copy.len() > 1 && copy.first() == copy.last() {
+                copy.pop();
+            }
+            let mut unique = copy.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            if unique.len() == copy.len() && copy.len() >= 3 && seen.insert(unique) {
+                out_faces.push(copy);
+            }
+        }
+        before = here;
+    }
+    EditMesh::from_polygons(&out_points, &out_faces)
+}
+
+fn sorted(face: &[u32]) -> Vec<u32> {
+    let mut v = face.to_vec();
+    v.sort_unstable();
+    v
+}
+
+/// The points of one copy, bucketed by cells `distance` wide, to find the one nearest a point quickly.
+struct Grid {
+    cell: f32,
+    distance: f32,
+    cells: std::collections::HashMap<(i64, i64, i64), Vec<u32>>,
+}
+
+impl Grid {
+    fn new(ids: &[u32], points: &[Vec3], distance: f32) -> Self {
+        let cell = distance.max(1e-6);
+        let mut cells: std::collections::HashMap<(i64, i64, i64), Vec<u32>> = std::collections::HashMap::new();
+        for &i in ids {
+            if let Some(p) = points.get(i as usize) {
+                cells.entry(key(*p, cell)).or_default().push(i);
+            }
+        }
+        Self { cell, distance, cells }
+    }
+
+    /// The point within `distance` of `p` nearest to it, if any.
+    fn nearest(&self, p: Vec3, points: &[Vec3]) -> Option<u32> {
+        let (x, y, z) = key(p, self.cell);
+        let mut best: Option<(f32, u32)> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    for &i in self.cells.get(&(x + dx, y + dy, z + dz)).into_iter().flatten() {
+                        let Some(q) = points.get(i as usize) else { continue };
+                        let d = q.distance(p);
+                        if d <= self.distance && best.is_none_or(|(b, _)| d < b) {
+                            best = Some((d, i));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, i)| i)
+    }
+}
+
+fn key(p: Vec3, cell: f32) -> (i64, i64, i64) {
+    let c = |v: f32| (f64::from(v) / f64::from(cell)).floor() as i64;
+    (c(p.x), c(p.y), c(p.z))
 }
