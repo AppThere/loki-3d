@@ -36,7 +36,9 @@ draws straight onto a window surface of its own.
   splits the ring of four-sided faces that crosses one selected edge into even strips, stopping at a border or at a
   face that isn't four-sided, and selects the new ring (`mesh.loopCut`). Bevel cuts off each edge the selection covers
   with a narrow slanted face, closing the corners where bevelled edges meet, and selects the new faces
-  (`mesh.bevel`). A mesh read from a file is written
+  (`mesh.bevel`). With the knife tool, a pen or mouse drag draws a straight line across the view that cuts the
+  selected faces, or every face turned toward the view when no face is selected, where the line crosses them, and
+  selects the new edges (`mesh.knife` with the line's ends in pixels). A mesh read from a file is written
   from its edited shape once changed, without what the file kept for it besides its shape. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;

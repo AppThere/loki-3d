@@ -63,6 +63,7 @@ import com.composables.icons.lucide.Redo2
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Rotate3d
 import com.composables.icons.lucide.Scaling
+import com.composables.icons.lucide.Scissors
 import com.composables.icons.lucide.Shapes
 import com.composables.icons.lucide.SlidersHorizontal
 import com.composables.icons.lucide.SquarePlus
@@ -77,12 +78,16 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
-/** The view's tools, each `view.tool` with its name: with move, turn or scale, the selection shows handles to drag. */
+/**
+ * The view's tools, each `view.tool` with its name: with move, turn or scale, the selection shows handles to drag.
+ * The knife, shown in Edit mode only, draws a straight line across the view with the pen or mouse to cut the faces along.
+ */
 private val TOOLS = listOf(
     Triple("select", "Select", Lucide.MousePointer2),
     Triple("move", "Move", Lucide.Move),
     Triple("rotate", "Turn", Lucide.Rotate3d),
     Triple("scale", "Scale", Lucide.Scaling),
+    Triple("knife", "Knife", Lucide.Scissors),
 )
 
 /** What a click picks in Edit mode, each with the command that chooses it and its label. */
@@ -329,6 +334,7 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                     }
                 }
                 for ((name, label, icon) in TOOLS) {
+                    if (name == "knife" && state.mode != "edit") continue
                     IconToggleButton(
                         checked = stats.tool == name,
                         onCheckedChange = { run("view.tool", mapOf("tool" to name)) },

@@ -1,6 +1,6 @@
 //! The command registry: every action a menu, a tool, a shortcut, the CLI or an agent can take.
 
-use l3d_core::{EulerRot, Id, Mat4, Quat, Transform, Vec3};
+use l3d_core::{EulerRot, Id, Mat4, Quat, Transform, Vec2, Vec3};
 use l3d_mesh::{EditMesh, ElementKind, TriMesh, shapes};
 use l3d_render::{Shading, Tool};
 use serde_json::{Value, json};
@@ -677,6 +677,31 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "mesh.knife",
+        label: "Knife",
+        menu: "Mesh/Knife",
+        shortcut: "",
+        params: "from: [x, y] and to: [x, y] (pixels from the view's top left corner, the ends of the straight line to cut along; cuts the selected faces, or every face turned toward the view when no face is selected)",
+        enabled: |s| {
+            s.editing()?;
+            has_view(s)
+        },
+        undo: Some("Knife"),
+        run: |s, p| {
+            let point = |k: &str| -> Result<Vec2, String> {
+                let pair = p.get(k).and_then(Value::as_array).filter(|a| a.len() == 2);
+                let number = |i: usize| pair.and_then(|a| a.get(i)).and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n as f32);
+                match (number(0), number(1)) {
+                    (Some(x), Some(y)) => Ok(Vec2::new(x, y)),
+                    _ => Err(format!("needs \"{k}\" as [x, y] in pixels")),
+                }
+            };
+            let (from, to) = (point("from")?, point("to")?);
+            let (camera, width, height) = s.active_view()?.with(|v| v.lens());
+            s.knife(&camera, width, height, from, to)
+        },
+    },
+    CommandSpec {
         id: "object.move",
         label: "Move",
         menu: "Object/Transform/Move",
@@ -839,12 +864,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Tool",
         menu: "Object/Tool",
         shortcut: "",
-        params: "tool: \"select\", \"move\", \"rotate\" or \"scale\" (with move, rotate or scale, the active object shows handles to drag)",
+        params: "tool: \"select\", \"move\", \"rotate\", \"scale\" or \"knife\" (with move, rotate or scale, the active object shows handles to drag; with knife, a drag in Edit mode draws a line to cut the faces along)",
         enabled: has_view,
         undo: None,
         run: |s, p| {
-            let name = p.get("tool").and_then(Value::as_str).ok_or("needs a \"tool\": select, move, rotate or scale")?;
-            let tool = Tool::parse(name).ok_or_else(|| format!("there is no tool {name}; the tools are select, move, rotate and scale"))?;
+            let name = p.get("tool").and_then(Value::as_str).ok_or("needs a \"tool\": select, move, rotate, scale or knife")?;
+            let tool = Tool::parse(name).ok_or_else(|| format!("there is no tool {name}; the tools are select, move, rotate, scale and knife"))?;
             s.active_view()?.with(|v| v.set_tool(tool));
             Ok(json!({"tool": tool.name()}))
         },
