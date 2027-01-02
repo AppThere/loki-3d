@@ -2,7 +2,7 @@
 
 use glam::{Mat4, Vec3};
 use l3d_mesh::{EdgeId, EditMesh, Element, FaceId, shapes};
-use l3d_ops::{MAX_LOOP_CUTS, extrude_faces, inset_faces, loop_cut};
+use l3d_ops::{MAX_LOOP_CUTS, bevel_edges, extrude_faces, inset_faces, loop_cut};
 
 /// The face whose centre lies furthest along `way`.
 fn face_towards(mesh: &EditMesh, way: Vec3) -> Option<FaceId> {
@@ -211,4 +211,76 @@ fn a_loop_cut_needs_four_sided_faces_and_a_sensible_count() {
         assert!(loop_cut(&mut copy, edge, cuts).is_err(), "{cuts} cuts are refused");
         assert_eq!(copy.face_count(), cube.face_count(), "a refusal changes nothing");
     }
+}
+
+/// Whether every face of a closed solid points away from its middle.
+fn faces_point_out(mesh: &EditMesh) -> bool {
+    let middle = mesh.verts().filter_map(|v| mesh.position(v)).sum::<Vec3>() / mesh.vert_count() as f32;
+    mesh.faces().all(|f| match (mesh.face_center(f), mesh.face_normal(f)) {
+        (Some(c), Some(n)) => n.dot(c - middle) > 0.0,
+        _ => false,
+    })
+}
+
+#[test]
+fn a_bevelled_cube_edge_becomes_a_slanted_face_and_the_solid_stays_closed() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let edge = edge_along(&mesh, Vec3::X).unwrap();
+    let beside: Vec<Vec3> = mesh.edge_faces(edge).iter().filter_map(|f| mesh.face_normal(*f)).collect();
+    let (verts, faces) = (mesh.vert_count(), mesh.face_count());
+    let out = bevel_edges(&mut mesh, &[edge], 0.25).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.faces.len(), 1);
+    assert!(out.corners.is_empty(), "a lone edge on a cube leaves no gap at its ends");
+    assert_eq!((mesh.vert_count(), mesh.face_count()), (verts + 2, faces + 1), "each end became two vertices");
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "the solid stays closed");
+    assert!(faces_point_out(&mesh));
+    let n = mesh.face_normal(out.faces[0]).unwrap();
+    assert!(beside.iter().all(|b| n.dot(*b) > 0.5), "the new face leans between the two it replaced the edge of");
+}
+
+#[test]
+fn a_cube_bevelled_on_every_edge_gets_a_corner_face_at_each_corner() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let edges: Vec<_> = mesh.edges().collect();
+    let out = bevel_edges(&mut mesh, &edges, 0.2).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!((out.faces.len(), out.corners.len()), (12, 8));
+    assert!(out.corners.iter().all(|f| mesh.face_len(*f) == Some(3)), "three bevels meet at each corner");
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2));
+    assert!(faces_point_out(&mesh));
+    let reach = mesh.verts().filter_map(|v| mesh.position(v)).map(|p| p.abs().max_element()).fold(0.0f32, f32::max);
+    assert!(reach <= 1.0 + 1e-4, "nothing pokes out of the old cube");
+}
+
+#[test]
+fn a_bevel_inside_a_grid_keeps_the_vertices_other_edges_still_need() {
+    let mut mesh = shapes::grid(2.0, 4, 4).unwrap();
+    let inner = |mesh: &EditMesh, e| mesh.edge_verts(e).is_some_and(|ends| ends.iter().all(|v| mesh.vert_edges(*v).len() == 4));
+    let edge = mesh.edges().find(|e| inner(&mesh, *e)).unwrap();
+    let open = edge_uses(&mesh).iter().filter(|n| **n == 1).count();
+    let out = bevel_edges(&mut mesh, &[edge], 0.1).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.faces.len(), 1);
+    assert!(out.corners.is_empty());
+    assert_eq!(mesh.face_len(out.faces[0]), Some(6), "each end keeps its vertex for the edge straight on, in the bevel face");
+    assert_eq!(edge_uses(&mesh).iter().filter(|n| **n == 1).count(), open, "the grid's border is untouched");
+    assert!(mesh.faces().all(|f| mesh.face_normal(f).is_some_and(|n| n.y > 0.99)), "the grid stays flat and facing up");
+}
+
+#[test]
+fn a_bevel_needs_edges_between_two_faces_and_a_width_that_fits() {
+    let cube = shapes::cube(2.0).unwrap();
+    let edge = cube.edges().next().unwrap();
+    for width in [0.0, -1.0, f32::NAN, 2.0] {
+        let mut copy = cube.clone();
+        assert!(bevel_edges(&mut copy, &[edge], width).is_err(), "a width of {width} is refused");
+    }
+    let all: Vec<_> = cube.edges().collect();
+    let mut copy = cube.clone();
+    assert!(bevel_edges(&mut copy, &all, 1.0).is_err(), "bevels from both ends of an edge would meet");
+    let mut plane = shapes::plane(2.0).unwrap();
+    let border = plane.edges().next().unwrap();
+    assert!(bevel_edges(&mut plane, &[border], 0.1).is_err(), "a border edge has one face");
+    assert!(bevel_edges(&mut plane, &[], 0.1).is_err());
 }

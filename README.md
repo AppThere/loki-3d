@@ -34,7 +34,9 @@ draws straight onto a window surface of its own.
   further (`mesh.extrude`). Inset shrinks the selected faces inside a rim of new faces
   along their outline and selects the smaller faces (`mesh.inset`); both work on faces only for now. Loop cut
   splits the ring of four-sided faces that crosses one selected edge into even strips, stopping at a border or at a
-  face that isn't four-sided, and selects the new ring (`mesh.loopCut`). A mesh read from a file is written
+  face that isn't four-sided, and selects the new ring (`mesh.loopCut`). Bevel cuts off each edge the selection covers
+  with a narrow slanted face, closing the corners where bevelled edges meet, and selects the new faces
+  (`mesh.bevel`). A mesh read from a file is written
   from its edited shape once changed, without what the file kept for it besides its shape. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;

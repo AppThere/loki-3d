@@ -284,6 +284,47 @@ impl Session {
         Ok(self.keep_changed(object, mesh, &ring))
     }
 
+    /// Why the selection can't be bevelled now, if it can't: bevel works on the edges the selection covers.
+    pub(crate) fn can_bevel(&self) -> Result<(), String> {
+        let edit = self.editing()?;
+        if edit.mesh.cover(&edit.selected).edges.is_empty() {
+            Err("select edges or faces first; bevel works on the edges they cover".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Bevels the edges the selection covers, cutting each off with a new face `width` metres across, or a tenth of
+    /// their average length when `width` is `None`. The new faces become the selection. On an object scaled unevenly,
+    /// the width is even in the object's own space, as wide as `width` is at the object's average scale.
+    pub(crate) fn bevel(&mut self, width: Option<f32>) -> Result<Value, String> {
+        self.can_bevel()?;
+        let edit = self.editing()?;
+        let model = self.scene.world_matrix(edit.object).ok_or("this works in Edit mode")?;
+        let mut edges: Vec<EdgeId> = edit.mesh.cover(&edit.selected).edges.into_iter().collect();
+        edges.sort_by_key(|e| Element::Edge(*e).number());
+        let (object, mut mesh) = (edit.object, EditMesh::clone(&edit.mesh));
+        let width = width.unwrap_or_else(|| {
+            let lengths: Vec<f32> = edges
+                .iter()
+                .filter_map(|e| {
+                    let [a, b] = mesh.edge_verts(*e)?;
+                    Some(model.transform_point3(mesh.position(a)?).distance(model.transform_point3(mesh.position(b)?)))
+                })
+                .collect();
+            lengths.iter().sum::<f32>() / lengths.len().max(1) as f32 / 10.0
+        });
+        let (axes, _, _) = model.to_scale_rotation_translation();
+        let scale = (axes.x.abs() + axes.y.abs() + axes.z.abs()) / 3.0;
+        let local = width / scale;
+        if !local.is_finite() || scale <= f32::EPSILON {
+            return Err(FLAT.to_owned());
+        }
+        let out = l3d_ops::bevel_edges(&mut mesh, &edges, local)?;
+        let faces: Vec<FaceId> = out.faces.iter().chain(&out.corners).copied().collect();
+        Ok(self.keep_changed_faces(object, mesh, &faces))
+    }
+
     /// Replaces object `id`'s polygons, and the triangles cut from them.
     pub(crate) fn set_polygons(&mut self, id: Id, polygons: EditMesh) {
         let (triangles, _) = polygons.to_tri_mesh();
