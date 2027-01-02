@@ -31,7 +31,8 @@ draws straight onto a window surface of its own.
   selected. The move, turn and scale handles then sit in the middle of the selection and drag it, with the mesh
   following as it goes (`mesh.move`, `mesh.rotate` and `mesh.scale` by numbers). Extrude pulls the
   selected faces out into new ones, with side faces joining them to the rest, and leaves them selected to drag
-  further (`mesh.extrude`); extruding edges and vertices isn't built yet. A mesh read from a file is written
+  further (`mesh.extrude`). Inset shrinks the selected faces inside a rim of new faces
+  along their outline and selects the smaller faces (`mesh.inset`). Both work on faces only for now. A mesh read from a file is written
   from its edited shape once changed, without what the file kept for it besides its shape. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;

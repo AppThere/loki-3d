@@ -894,3 +894,37 @@ fn extruding_with_vertices_picked_selects_the_new_vertices() {
     assert_eq!(picked.len(), 4, "the four corners of the new face");
     assert!(picked.iter().all(|c| c.y > 1.4), "and they are the moved ones");
 }
+
+#[test]
+fn an_inset_face_is_selected_inside_its_rim_and_can_be_pulled_out_next() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    s.execute("object.scale", &json!({"by": 2})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    assert!(s.execute("mesh.inset", &json!({})).is_err(), "nothing is selected");
+    s.execute("mesh.selectFaces", &json!({})).unwrap();
+    let faces = s.call("mesh.elements", &json!({})).unwrap();
+    let top = faces["elements"].as_array().unwrap().iter().find(|f| f["position"][1].as_f64() > Some(0.5)).unwrap()["id"].clone();
+    s.execute("mesh.select", &json!({"ids": [top]})).unwrap();
+    let before = edit(&mut s);
+
+    // Half a metre in the world is a quarter in the doubled object.
+    s.execute("mesh.inset", &json!({"thickness": 0.5})).unwrap();
+    assert!(edit(&mut s)["faces"].as_u64() > before["faces"].as_u64(), "the rim is new faces");
+    let inner = corners(&mut s);
+    assert!(inner.iter().all(|c| (c.x.abs() - 0.75).abs() < 1e-4 && (c.z.abs() - 0.75).abs() < 1e-4 && (c.y - 1.0).abs() < 1e-4), "{inner:?}");
+
+    // Without a thickness, the rim is a quarter of the face's edges: 3 metres across, so 0.75 metres, 0.375 units.
+    s.execute("mesh.inset", &json!({})).unwrap();
+    assert!(corners(&mut s).iter().all(|c| (c.x.abs() - 0.375).abs() < 1e-4));
+    s.execute("mesh.extrude", &json!({"distance": 1})).unwrap();
+    assert!(corners(&mut s).iter().all(|c| (c.y - 1.5).abs() < 1e-4), "the inset face pulls out");
+
+    let history = s.call("session.history", &json!({})).unwrap();
+    let labels: Vec<&str> = history["undo"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(labels[labels.len() - 3..], ["Inset", "Inset", "Extrude"]);
+    for _ in 0..3 {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+    assert_eq!(edit(&mut s)["faces"], before["faces"]);
+}
