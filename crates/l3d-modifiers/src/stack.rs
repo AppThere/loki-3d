@@ -22,6 +22,26 @@ pub enum ModifierKind {
     Mirror(Mirror),
     Array(Array),
     Subdivision(Subdivision),
+    Solidify(Solidify),
+}
+
+/// Solidify: gives a surface a thickness, adding a second shell behind it and, where the surface has open edges, a
+/// rim that joins the two shells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Solidify {
+    /// How thick the result is, in the object's own units, measured along each vertex's normal.
+    pub thickness: f32,
+    /// Where the surface sits in the thickness: -1 keeps it as the outside, with the shell grown inward, 1 keeps it
+    /// as the inside, and 0 puts it in the middle.
+    pub offset: f32,
+    /// Whether open edges get a rim of faces joining the two shells, so the result is closed.
+    pub rim: bool,
+}
+
+impl Default for Solidify {
+    fn default() -> Self {
+        Self { thickness: 0.1, offset: -1.0, rim: true }
+    }
 }
 
 /// Subdivision: smooths the mesh with Catmull-Clark, `level` times, through OpenSubdiv. Each level splits every face
@@ -93,12 +113,14 @@ impl Modifier {
             "mirror" => ModifierKind::Mirror(Mirror::default()),
             "array" => ModifierKind::Array(Array::default()),
             "subdivision" => ModifierKind::Subdivision(Subdivision::default()),
-            other => return Err(format!("there is no {other:?} modifier; the modifiers so far: mirror, array, subdivision")),
+            "solidify" => ModifierKind::Solidify(Solidify::default()),
+            other => return Err(format!("there is no {other:?} modifier; the modifiers so far: mirror, array, subdivision, solidify")),
         };
         let name = match kind {
             ModifierKind::Mirror(_) => "Mirror",
             ModifierKind::Array(_) => "Array",
             ModifierKind::Subdivision(_) => "Subdivision",
+            ModifierKind::Solidify(_) => "Solidify",
         };
         Ok(Self { name: name.to_owned(), enabled: true, kind })
     }
@@ -109,6 +131,7 @@ impl Modifier {
             ModifierKind::Mirror(_) => "mirror",
             ModifierKind::Array(_) => "array",
             ModifierKind::Subdivision(_) => "subdivision",
+            ModifierKind::Solidify(_) => "solidify",
         }
     }
 
@@ -121,6 +144,7 @@ impl Modifier {
                 json!({"count": a.count, "relative": a.relative, "constant": a.constant, "merge": a.merge, "distance": a.distance})
             }
             ModifierKind::Subdivision(d) => json!({"level": d.level}),
+            ModifierKind::Solidify(d) => json!({"thickness": d.thickness, "offset": d.offset, "rim": d.rim}),
         };
         if let (Some(fields), Value::Object(settings)) = (out.as_object_mut(), settings) {
             fields.extend(settings);
@@ -182,6 +206,14 @@ impl Modifier {
                         .filter(|n| *n <= crate::MAX_SUBDIVISION_LEVEL)
                         .ok_or_else(|| format!("level must be a whole number from 0 to {}", crate::MAX_SUBDIVISION_LEVEL))?;
                 }
+                ("thickness", ModifierKind::Solidify(d)) => {
+                    d.thickness =
+                        value.as_f64().filter(|t| t.is_finite() && t.abs() <= 1e6).ok_or("thickness must be a number, in the object's units")? as f32;
+                }
+                ("offset", ModifierKind::Solidify(d)) => {
+                    d.offset = value.as_f64().filter(|o| (-1.0..=1.0).contains(o)).ok_or("offset must be a number from -1 to 1")? as f32;
+                }
+                ("rim", ModifierKind::Solidify(d)) => d.rim = value.as_bool().ok_or("rim must be true or false")?,
                 ("relative", ModifierKind::Array(a)) => a.relative = vec3(value, "relative")?,
                 ("constant", ModifierKind::Array(a)) => a.constant = vec3(value, "constant")?,
                 ("type", _) => return Err("a modifier's type can't change; remove it and add another".to_owned()),
@@ -198,6 +230,7 @@ impl Modifier {
             ModifierKind::Mirror(m) => mirror(mesh, m),
             ModifierKind::Array(a) => array(mesh, a),
             ModifierKind::Subdivision(d) => subdivision(mesh, d),
+            ModifierKind::Solidify(d) => solidify(mesh, d),
         }
     }
 }
@@ -380,4 +413,57 @@ pub fn subdivision(mesh: &EditMesh, settings: &Subdivision) -> Result<EditMesh, 
         at += size as usize;
     }
     EditMesh::from_polygons(&smooth.positions, &faces)
+}
+
+/// The surface given a thickness: the faces moved along the vertex normals to one side of the thickness, a reversed
+/// copy moved to the other side, and, with `rim` on, a four-sided face along each open edge joining the two. Each
+/// vertex moves along the average of its faces' normals, weighted by their area. Edges that belong to no face are
+/// left out of the result.
+pub fn solidify(mesh: &EditMesh, settings: &Solidify) -> Result<EditMesh, String> {
+    let (points, faces) = mesh.to_polygons();
+    let n = points.len();
+    if n.saturating_mul(2) > MAX_ARRAY_POINTS {
+        return Err(format!("{n} vertices is more than solidify thickens"));
+    }
+    let mut normals = vec![Vec3::ZERO; n];
+    for face in &faces {
+        let corner = |k: usize| points.get(face[k % face.len()] as usize).copied().unwrap_or(Vec3::ZERO);
+        // Newell's sum: twice the face's area along its normal, right for faces that aren't quite flat.
+        let mut normal = Vec3::ZERO;
+        for k in 0..face.len() {
+            let (a, b) = (corner(k), corner(k + 1));
+            normal += Vec3::new((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y));
+        }
+        for &v in face {
+            if let Some(slot) = normals.get_mut(v as usize) {
+                *slot += normal;
+            }
+        }
+    }
+    let out = settings.thickness * (1.0 + settings.offset) / 2.0;
+    let back = settings.thickness * (settings.offset - 1.0) / 2.0;
+    let mut shells: Vec<Vec3> = points.iter().zip(&normals).map(|(p, normal)| *p + normal.normalize_or_zero() * out).collect();
+    shells.extend(points.iter().zip(&normals).map(|(p, normal)| *p + normal.normalize_or_zero() * back));
+    let inner = |v: u32| v + n as u32;
+
+    let mut result: Vec<Vec<u32>> = faces.clone();
+    result.extend(faces.iter().map(|f| f.iter().rev().map(|&v| inner(v)).collect::<Vec<u32>>()));
+    if settings.rim {
+        let mut uses: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
+        for face in &faces {
+            for k in 0..face.len() {
+                let (a, b) = (face[k], face[(k + 1) % face.len()]);
+                *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        for face in &faces {
+            for k in 0..face.len() {
+                let (a, b) = (face[k], face[(k + 1) % face.len()]);
+                if uses.get(&(a.min(b), a.max(b))) == Some(&1) {
+                    result.push(vec![b, a, inner(a), inner(b)]);
+                }
+            }
+        }
+    }
+    EditMesh::from_polygons(&shells, &result)
 }

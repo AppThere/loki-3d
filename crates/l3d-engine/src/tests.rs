@@ -1228,3 +1228,17 @@ fn a_subdivision_modifier_smooths_a_cube_without_changing_the_cage_edit_mode_sho
     s.execute("mode.edit", &json!({})).unwrap();
     assert_eq!(edit(&mut s)["faces"], 6, "Edit mode still edits the cube's six faces");
 }
+
+#[test]
+fn solidify_then_subdivision_makes_a_smooth_thick_plane() {
+    let mut s = Session::new();
+    s.execute("object.addPlane", &json!({})).unwrap();
+    let plane = *s.selection.last().unwrap();
+    let flat = s.meshes[&plane].triangle_count();
+    s.execute("modifier.add", &json!({"type": "solidify", "settings": {"thickness": 0.05}})).unwrap();
+    let slab = s.meshes[&plane].triangle_count();
+    assert!(slab > flat * 2, "two faces and a rim");
+    s.execute("modifier.add", &json!({"type": "subdivision", "settings": {"level": 1}})).unwrap();
+    assert!(s.meshes[&plane].triangle_count() > slab, "the slab is smoothed");
+    assert!(s.execute("modifier.set", &json!({"index": 0, "settings": {"offset": 3}})).is_err());
+}

@@ -183,6 +183,15 @@ private fun Modifiers(o: SceneObject, run: (String, Map<String, Any>) -> Unit) {
                     set(mapOf("level" to it.roundToLong()))
                 }
             }
+            if (m.type == "solidify") {
+                NumberField(o.id * 1000 + i, tr("Thickness"), tr("Thickness"), m.thickness, "", Modifier.fillMaxWidth()) {
+                    set(mapOf("thickness" to it))
+                }
+                NumberField(o.id * 1000 + i + 500, tr("Side"), tr("Side, -1 inward to 1 outward"), m.offset, "", Modifier.fillMaxWidth()) {
+                    set(mapOf("offset" to it.coerceIn(-1.0, 1.0)))
+                }
+                CheckRow(tr("Close the open edges"), m.rim) { set(mapOf("rim" to it)) }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (i == 0) TextButton({ run("modifier.apply", mapOf("id" to o.id)) }, enabled = m.enabled) { Text(tr("Apply")) }
                 if (i > 0) TextButton({ run("modifier.move", mapOf("id" to o.id, "index" to i, "to" to i - 1)) }) { Text(tr("Move up")) }
@@ -195,6 +204,7 @@ private fun Modifiers(o: SceneObject, run: (String, Map<String, Any>) -> Unit) {
         TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "mirror")) }) { Text(tr("Add mirror")) }
         TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "array")) }) { Text(tr("Add array")) }
         TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "subdivision")) }) { Text(tr("Add subdivision")) }
+        TextButton({ run("modifier.add", mapOf("id" to o.id, "type" to "solidify")) }) { Text(tr("Add solidify")) }
     }
 }
 

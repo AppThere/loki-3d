@@ -107,4 +107,17 @@ class SceneClientTest {
             assertTrue((smooth.triangles ?: 0) > (cube.triangles ?: 0), "the smoothed cube has more triangles")
         }
     }
+
+    @Test
+    fun aSolidifiedPlaneShowsItsThicknessAndDrawsBothSidesAndARim() {
+        val engine = assertNotNull(openEngine(), "the engine library did not load")
+        SceneClient(engine).use { c ->
+            c.execute("object.addPlane")
+            val plane = c.read().objects.single()
+            c.execute("modifier.add", paramsJson(mapOf("id" to plane.id, "type" to "solidify", "settings" to mapOf("thickness" to 0.25))))
+            val slab = c.read().objects.single().modifiers.single()
+            assertTrue(slab.thickness > 0.2 && slab.rim, "the panel sees the thickness and the rim")
+            assertTrue((c.read().objects.single().triangles ?: 0) > 2 * (plane.triangles ?: 0), "two sides and a rim")
+        }
+    }
 }
