@@ -2,7 +2,7 @@
 
 use glam::{Mat4, Vec3};
 use l3d_mesh::{EditMesh, Element, FaceId, shapes};
-use l3d_ops::extrude_faces;
+use l3d_ops::{extrude_faces, inset_faces};
 
 /// The face whose centre lies furthest along `way`.
 fn face_towards(mesh: &EditMesh, way: Vec3) -> Option<FaceId> {
@@ -80,5 +80,63 @@ fn nothing_a_closed_whole_or_a_missing_face_is_refused_and_leaves_the_mesh_alone
     let mut other = shapes::cube(2.0).unwrap();
     other.remove_face(gone).unwrap();
     assert!(extrude_faces(&mut other, &[gone]).is_err());
+    assert_eq!(mesh.to_polygons(), before);
+}
+
+/// Face `f`'s area.
+fn area(mesh: &EditMesh, f: FaceId) -> f32 {
+    mesh.face_triangles(f).iter().map(|[a, b, c]| (*b - *a).cross(*c - *a).length() / 2.0).sum()
+}
+
+#[test]
+fn an_inset_cube_face_gets_a_rim_of_the_width_asked_for_and_the_solid_stays_closed() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let top = face_towards(&mesh, Vec3::Y).unwrap();
+    let out = inset_faces(&mut mesh, &[top], 0.25).unwrap();
+    assert_eq!((out.faces.len(), out.rim.len()), (1, 4));
+    mesh.validate().unwrap();
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "still closed");
+    let inner = out.faces[0];
+    assert!(area(&mesh, inner) < 4.0 && area(&mesh, inner) > 0.0, "the new face is smaller than the old");
+    for v in mesh.face_verts(inner) {
+        let p = mesh.position(v).unwrap();
+        assert!((p.y - 1.0).abs() < 1e-5, "it stays on the face");
+        assert!((p.x.abs() - 0.75).abs() < 1e-5 && (p.z.abs() - 0.75).abs() < 1e-5, "a quarter in from each edge: {p}");
+    }
+    for f in out.rim.iter().chain(&out.faces) {
+        assert!(mesh.face_normal(*f).unwrap().dot(Vec3::Y) > 0.99, "the rim and the new face face up like the old face");
+    }
+}
+
+#[test]
+fn an_inset_region_insets_only_its_outline_even_round_an_inside_corner() {
+    // An L of three squares: the grid's corner square is left out, so the L has one corner that turns inwards.
+    let mut mesh = shapes::grid(2.0, 2, 2).unwrap();
+    let corner = face_towards(&mesh, Vec3::new(1.0, 0.0, 1.0)).unwrap();
+    let ell: Vec<FaceId> = mesh.faces().filter(|f| *f != corner).collect();
+    let before: f32 = ell.iter().map(|f| area(&mesh, *f)).sum();
+    let out = inset_faces(&mut mesh, &ell, 0.1).unwrap();
+    assert_eq!(out.rim.len(), 8, "one rim face for each edge of the L's outline");
+    mesh.validate().unwrap();
+    let after: f32 = out.faces.iter().map(|f| area(&mesh, *f)).sum();
+    assert!(after < before && after > before / 2.0);
+    for f in out.faces.iter().chain(&out.rim) {
+        assert!(mesh.face_normal(*f).unwrap().dot(Vec3::Y) > 0.99, "no face folds over, the inside corner included");
+    }
+    let shared = |a: FaceId, b: FaceId| mesh.face_edges(a).into_iter().any(|e| mesh.face_edges(b).contains(&e));
+    assert!(out.faces.iter().all(|a| out.faces.iter().any(|b| a != b && shared(*a, *b))), "the smaller faces stay joined");
+}
+
+#[test]
+fn an_inset_needs_a_border_faces_and_a_thickness_above_nothing() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let before = mesh.to_polygons();
+    let top = face_towards(&mesh, Vec3::Y).unwrap();
+    for t in [0.0, -1.0, f32::NAN] {
+        assert!(inset_faces(&mut mesh, &[top], t).is_err());
+    }
+    assert!(inset_faces(&mut mesh, &[], 0.1).is_err());
+    let all: Vec<FaceId> = mesh.faces().collect();
+    assert!(inset_faces(&mut mesh, &all, 0.1).is_err(), "a whole cube has no edge to inset from");
     assert_eq!(mesh.to_polygons(), before);
 }

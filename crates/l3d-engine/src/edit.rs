@@ -192,59 +192,71 @@ impl Session {
         Ok(self.edit_json())
     }
 
-    /// Why the selection can't be extruded now, if it can't: extrude works on the faces it covers.
-    pub(crate) fn can_extrude(&self) -> Result<(), String> {
+    /// Why the selection can't be extruded or inset now, if it can't: those tools work on the faces it covers.
+    pub(crate) fn can_change_faces(&self) -> Result<(), String> {
         let edit = self.editing()?;
         if edit.mesh.cover(&edit.selected).faces.is_empty() {
-            Err("select faces to extrude; extruding edges and vertices isn't built yet".to_owned())
+            Err("select faces first; extrude and inset work on faces only for now".to_owned())
         } else {
             Ok(())
         }
     }
 
-    /// Extrudes the faces the selection covers as one region and moves them `distance` metres out along the way the
-    /// region faces in the world, or as far as their edges are long on average when `distance` is `None`. What covers
-    /// the moved faces, of the kind the pointer picks, becomes the selection, so the handles pull them further.
-    pub(crate) fn extrude(&mut self, distance: Option<f32>) -> Result<Value, String> {
-        self.can_extrude()?;
+    /// The faces the selection covers, in id order, a copy of the mesh to change, and the object's world matrix.
+    fn faces_to_change(&self) -> Result<(Id, Vec<FaceId>, EditMesh, Mat4), String> {
+        self.can_change_faces()?;
         let edit = self.editing()?;
-        let object = edit.object;
-        let model = self.scene.world_matrix(object).ok_or("this works in Edit mode")?;
+        let model = self.scene.world_matrix(edit.object).ok_or("this works in Edit mode")?;
         let mut faces: Vec<FaceId> = edit.mesh.cover(&edit.selected).faces.into_iter().collect();
         faces.sort_by_key(|f| Element::Face(*f).number());
-        let mut mesh = EditMesh::clone(&edit.mesh);
-        let out = l3d_ops::extrude_faces(&mut mesh, &faces)?;
-        let flat = "the object is flattened to nothing, so its mesh can't be changed in the view";
-        let inverse = model.inverse();
-        let way = inverse.transpose().transform_vector3(out.normal).try_normalize().ok_or(flat)?;
-        let distance = match distance {
-            Some(d) => d,
-            None => {
-                let lengths: Vec<f32> = out
-                    .faces
-                    .iter()
-                    .flat_map(|f| {
-                        let points: Vec<Vec3> =
-                            mesh.face_verts(*f).into_iter().filter_map(|v| mesh.position(v)).map(|p| model.transform_point3(p)).collect();
-                        points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| a.distance(*b)).collect::<Vec<_>>()
-                    })
-                    .collect();
-                lengths.iter().sum::<f32>() / lengths.len().max(1) as f32
-            }
-        };
-        let by = inverse.transform_vector3(way * distance);
-        if !by.is_finite() {
-            return Err(flat.to_owned());
-        }
-        let moved: Vec<Element> = out.faces.iter().map(|f| Element::Face(*f)).collect();
-        mesh.transform_selected(&moved, Mat4::from_translation(by))?;
-        let mut selected = mesh.cover(&moved).of(self.element_kind);
+        Ok((edit.object, faces, EditMesh::clone(&edit.mesh), model))
+    }
+
+    /// Keeps a tool's changed mesh as a change to the document and selects what covers `faces`, of the kind the
+    /// pointer picks, so the handles work on them next.
+    fn keep_changed_faces(&mut self, object: Id, mesh: EditMesh, faces: &[FaceId]) -> Value {
+        let faces: Vec<Element> = faces.iter().map(|f| Element::Face(*f)).collect();
+        let mut selected = mesh.cover(&faces).of(self.element_kind);
         selected.sort_by_key(|e| e.number());
         self.set_polygons(object, mesh);
         if let Some(edit) = &mut self.edit {
             edit.selected = selected;
         }
-        Ok(self.edit_json())
+        self.edit_json()
+    }
+
+    /// Extrudes the faces the selection covers as one region and moves them `distance` metres out along the way the
+    /// region faces in the world, or as far as their edges are long on average when `distance` is `None`. The moved
+    /// faces become the selection, so the handles pull them further.
+    pub(crate) fn extrude(&mut self, distance: Option<f32>) -> Result<Value, String> {
+        let (object, faces, mut mesh, model) = self.faces_to_change()?;
+        let out = l3d_ops::extrude_faces(&mut mesh, &faces)?;
+        let inverse = model.inverse();
+        let way = inverse.transpose().transform_vector3(out.normal).try_normalize().ok_or(FLAT)?;
+        let distance = distance.unwrap_or_else(|| mean_edge(&mesh, &out.faces, model));
+        let by = inverse.transform_vector3(way * distance);
+        if !by.is_finite() {
+            return Err(FLAT.to_owned());
+        }
+        let moved: Vec<Element> = out.faces.iter().map(|f| Element::Face(*f)).collect();
+        mesh.transform_selected(&moved, Mat4::from_translation(by))?;
+        Ok(self.keep_changed_faces(object, mesh, &out.faces))
+    }
+
+    /// Insets the faces the selection covers as one region by `thickness` metres, or a quarter of their edges'
+    /// average length when `thickness` is `None`. The smaller faces inside become the selection. On an object scaled
+    /// unevenly, the rim is even in the object's own space, as wide as `thickness` is at the object's average scale.
+    pub(crate) fn inset(&mut self, thickness: Option<f32>) -> Result<Value, String> {
+        let (object, faces, mut mesh, model) = self.faces_to_change()?;
+        let thickness = thickness.unwrap_or_else(|| mean_edge(&mesh, &faces, model) / 4.0);
+        let (axes, _, _) = model.to_scale_rotation_translation();
+        let scale = (axes.x.abs() + axes.y.abs() + axes.z.abs()) / 3.0;
+        let local = thickness / scale;
+        if !local.is_finite() || scale <= f32::EPSILON {
+            return Err(FLAT.to_owned());
+        }
+        let out = l3d_ops::inset_faces(&mut mesh, &faces, local)?;
+        Ok(self.keep_changed_faces(object, mesh, &out.faces))
     }
 
     /// Replaces object `id`'s polygons, and the triangles cut from them.
@@ -297,4 +309,18 @@ impl Session {
             .collect();
         Ok(json!({"kind": kind.name(), "elements": elements}))
     }
+}
+
+const FLAT: &str = "the object is flattened to nothing, so its mesh can't be changed in the view";
+
+/// The average length in the world of `faces`' edges, with the object at `model`.
+fn mean_edge(mesh: &EditMesh, faces: &[FaceId], model: Mat4) -> f32 {
+    let lengths: Vec<f32> = faces
+        .iter()
+        .flat_map(|f| {
+            let points: Vec<Vec3> = mesh.face_verts(*f).into_iter().filter_map(|v| mesh.position(v)).map(|p| model.transform_point3(p)).collect();
+            points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| a.distance(*b)).collect::<Vec<_>>()
+        })
+        .collect();
+    lengths.iter().sum::<f32>() / lengths.len().max(1) as f32
 }

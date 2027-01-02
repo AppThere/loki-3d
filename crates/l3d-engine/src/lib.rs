@@ -48,8 +48,9 @@
 //! the same way. `object.selectAll` and `object.selectNone` then act on the elements. With the move, turn or scale tool
 //! the handles sit in the middle of the selected elements and drag them, and `mesh.move`, `mesh.rotate` and
 //! `mesh.scale` do the same by numbers. `mesh.extrude` pulls the selected faces out into new ones joined to the
-//! rest by new side faces, and selects them. A mesh changed in Edit mode keeps its polygons from then on, and one read
-//! from a file is written from them in place of the file's own copy.
+//! rest by new side faces, and selects them; `mesh.inset` shrinks them inside a rim of new faces, and selects the
+//! smaller faces. A mesh changed in Edit mode keeps its polygons from then on, and one read from a file is written
+//! from them in place of the file's own copy.
 //!
 //! Every command that changes the document is one undo step, and a command that fails changes nothing. Selecting is
 //! not a change to the document.

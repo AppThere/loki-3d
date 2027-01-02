@@ -306,6 +306,13 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                     ) {
                         Text(tr("Extrude"))
                     }
+                    // Shrinks a face inside the selected faces' outline, with a rim around it, and selects the new face.
+                    TextButton(
+                        onClick = { run("mesh.inset", done = tr("Inset the selected faces.")) },
+                        enabled = client != null && "mesh.inset" !in state.disabled,
+                    ) {
+                        Text(tr("Inset"))
+                    }
                 }
                 for ((name, label, icon) in TOOLS) {
                     IconToggleButton(

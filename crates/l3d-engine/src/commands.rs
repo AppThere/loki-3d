@@ -618,7 +618,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         menu: "Mesh/Extrude",
         shortcut: "",
         params: "distance: number (metres out along the way the selected faces face in the world; negative goes in; default: as far as their edges are long on average)",
-        enabled: Session::can_extrude,
+        enabled: Session::can_change_faces,
         undo: Some("Extrude"),
         run: |s, p| {
             let distance = match p.get("distance") {
@@ -626,6 +626,22 @@ pub static COMMANDS: &[CommandSpec] = &[
                 Some(v) => Some(v.as_f64().filter(|n| n.is_finite()).ok_or("distance must be a number")? as f32),
             };
             s.extrude(distance)
+        },
+    },
+    CommandSpec {
+        id: "mesh.inset",
+        label: "Inset",
+        menu: "Mesh/Inset",
+        shortcut: "",
+        params: "thickness: number (metres, the width of the rim inside the selected faces' outline; default: a quarter of their edges' average length)",
+        enabled: Session::can_change_faces,
+        undo: Some("Inset"),
+        run: |s, p| {
+            let thickness = match p.get("thickness") {
+                None => None,
+                Some(v) => Some(v.as_f64().filter(|n| n.is_finite()).ok_or("thickness must be a number")? as f32),
+            };
+            s.inset(thickness)
         },
     },
     CommandSpec {
