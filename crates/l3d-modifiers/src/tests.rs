@@ -165,3 +165,51 @@ fn an_array_too_large_to_make_is_refused() {
     a.set(&serde_json::json!({"count": MAX_ARRAY_COUNT})).unwrap();
     assert!(a.apply(&grid).is_err(), "five million vertices is more than an array makes");
 }
+
+fn cube_cage() -> l3d_mesh::EditMesh {
+    let cube = PolyMesh::cube(2.0);
+    let mut faces = Vec::new();
+    let mut at = 0usize;
+    for &n in &cube.face_sizes {
+        faces.push(cube.face_indices[at..at + n as usize].to_vec());
+        at += n as usize;
+    }
+    l3d_mesh::EditMesh::from_polygons(&cube.positions, &faces).unwrap()
+}
+
+fn farthest(mesh: &l3d_mesh::EditMesh) -> f32 {
+    mesh.verts().filter_map(|v| mesh.position(v)).map(Vec3::length).fold(0.0, f32::max)
+}
+
+#[test]
+fn subdividing_a_cube_rounds_it_inside_its_cage_and_each_level_adds_faces() {
+    let cage = cube_cage();
+    let mut d = Modifier::new("subdivision").unwrap();
+    let mut faces = cage.face_count();
+    for level in 1..=3 {
+        d.set(&serde_json::json!({"level": level})).unwrap();
+        let smooth = evaluate(&cage, std::slice::from_ref(&d)).unwrap();
+        smooth.validate().unwrap();
+        assert!(smooth.face_count() > faces, "level {level} has more faces than the level before");
+        assert!(closed(&smooth), "a closed cage smooths into a closed surface");
+        assert!(farthest(&smooth) < farthest(&cage), "the smooth surface pulls in from the cage's corners");
+        faces = smooth.face_count();
+    }
+    d.set(&serde_json::json!({"level": 0})).unwrap();
+    assert_eq!(evaluate(&cage, &[d.clone()]).unwrap().face_count(), cage.face_count(), "level 0 is the cage");
+    let before = d.clone();
+    assert!(d.set(&serde_json::json!({"level": MAX_SUBDIVISION_LEVEL + 1})).is_err());
+    assert!(d.set(&serde_json::json!({"level": -1})).is_err());
+    assert_eq!(d, before);
+    assert_eq!(Modifier::from_json(&d.to_json()).unwrap(), d);
+}
+
+#[test]
+fn a_mirrored_half_box_subdivides_as_one_smooth_piece() {
+    let mut d = Modifier::new("subdivision").unwrap();
+    d.set(&serde_json::json!({"level": 1})).unwrap();
+    let joined = evaluate(&half_box(), &[Modifier::new("mirror").unwrap(), d.clone()]).unwrap();
+    assert!(closed(&joined), "the mirror runs first, so the seam is smoothed over, not left open");
+    let apart = evaluate(&half_box(), &[d]).unwrap();
+    assert!(!closed(&apart), "the half box alone stays open");
+}
