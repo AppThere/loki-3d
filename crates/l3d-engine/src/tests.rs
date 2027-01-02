@@ -353,6 +353,10 @@ mod views {
         object["transform"][part].as_array().unwrap().iter().filter_map(Value::as_f64).collect()
     }
 
+    fn edit(s: &mut Session) -> Value {
+        s.call("session.edit", &json!({})).unwrap()
+    }
+
     fn undo_labels(s: &mut Session) -> Vec<String> {
         let out = s.call("session.history", &json!({})).unwrap();
         out["undo"].as_array().unwrap().iter().filter_map(|l| l.as_str().map(str::to_owned)).collect()
@@ -447,6 +451,48 @@ mod views {
         let out = s.execute("view.pick", &json!({"x": 1.0, "y": 99.0})).unwrap();
         assert!(out["picked"].is_null());
         assert_eq!(out["selected"], json!([]), "a click on empty space selects no element");
+    }
+
+    #[test]
+    fn in_edit_mode_the_handles_move_the_selected_face_in_one_undo_step() {
+        let mut s = Session::new();
+        s.execute("object.addCube", &json!({})).unwrap();
+        let view = s.call("viewport.attach", &json!({"width": 400, "height": 300, "scale": 1.0})).unwrap()["viewport"].as_u64().unwrap();
+        s.execute("view.frameAll", &json!({})).unwrap();
+        s.execute("mode.edit", &json!({})).unwrap();
+        s.execute("view.tool", &json!({"tool": "move"})).unwrap();
+        assert!(s.render_scene().active.is_none(), "with nothing selected there are no handles");
+        s.execute("mesh.selectFaces", &json!({})).unwrap();
+        let faces = s.call("mesh.elements", &json!({})).unwrap();
+        let top = faces["elements"].as_array().unwrap().iter().find(|f| f["position"][1].as_f64() > Some(0.5)).unwrap()["id"].clone();
+        s.execute("mesh.select", &json!({"ids": [top]})).unwrap();
+        let steps = undo_labels(&mut s).len();
+
+        let (p, out) = handle_point(&mut s, Tool::Move, Handle::Axis(1), 400, 300);
+        let (q, r) = (p + out * 20.0, p + out * 40.0);
+        send(
+            view,
+            &[
+                at(Device::Mouse, Phase::Down, p.x, p.y, input::PRIMARY, 0),
+                at(Device::Mouse, Phase::Move, q.x, q.y, input::PRIMARY, 16),
+                at(Device::Mouse, Phase::Move, r.x, r.y, input::PRIMARY, 32),
+                at(Device::Mouse, Phase::Up, r.x, r.y, 0, 48),
+            ],
+        );
+        let heights = |s: &mut Session| -> Vec<f64> {
+            s.execute("mesh.selectVertices", &json!({})).unwrap();
+            let verts = s.call("mesh.elements", &json!({})).unwrap();
+            s.execute("mesh.selectFaces", &json!({})).unwrap();
+            verts["elements"].as_array().unwrap().iter().filter_map(|v| v["position"][1].as_f64()).collect()
+        };
+        let raised = heights(&mut s);
+        assert_eq!(raised.iter().filter(|y| **y > 1.0).count(), 4, "dragging the Y arrow up raises the top face, got {raised:?}");
+        assert_eq!(raised.iter().filter(|y| **y < -0.99).count(), 4, "and leaves the bottom where it was");
+        let labels = undo_labels(&mut s);
+        assert_eq!((labels.len(), labels.last().map(String::as_str)), (steps + 1, Some("Move")), "the whole drag is one step");
+        assert_eq!(edit(&mut s)["selected"], json!([top]), "the face stays selected");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(heights(&mut s).iter().all(|y| y.abs() <= 1.0 + 1e-5), "undo puts the face back");
     }
 
     #[test]
@@ -723,4 +769,74 @@ fn edit_mode_needs_a_mesh_and_ends_when_its_object_is_no_longer_active() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.mode(), Mode::Object, "undoing the plane's adding takes away the object being edited");
     assert!(edit(&mut s)["object"].is_null());
+}
+
+fn corners(s: &mut Session) -> Vec<Vec3> {
+    let kind = edit(s)["kind"].as_str().unwrap().to_owned();
+    s.execute("mesh.selectVertices", &json!({})).unwrap();
+    let verts = s.call("mesh.elements", &json!({})).unwrap();
+    s.execute(
+        &format!(
+            "mesh.select{}",
+            match kind.as_str() {
+                "edge" => "Edges",
+                "face" => "Faces",
+                _ => "Vertices",
+            }
+        ),
+        &json!({}),
+    )
+    .unwrap();
+    let at = |v: &Value| Vec3::new(v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32, v[2].as_f64().unwrap() as f32);
+    verts["elements"].as_array().unwrap().iter().filter(|v| v["selected"] == true).map(|v| at(&v["position"])).collect()
+}
+
+#[test]
+fn selected_elements_move_turn_and_scale_in_the_world_around_their_middle() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    // The object is twice the size and turned a quarter about Y, so a move in the world is half as far in its own space.
+    s.execute("object.scale", &json!({"by": 2})).unwrap();
+    s.execute("object.rotate", &json!({"by": [0, 90, 0]})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    assert!(s.execute("mesh.move", &json!({"by": [0, 1, 0]})).is_err(), "nothing is selected to move");
+    s.execute("mesh.selectFaces", &json!({})).unwrap();
+    let faces = s.call("mesh.elements", &json!({})).unwrap();
+    let top = faces["elements"].as_array().unwrap().iter().find(|f| f["position"][1].as_f64() > Some(0.5)).unwrap()["id"].clone();
+    s.execute("mesh.select", &json!({"ids": [top]})).unwrap();
+
+    s.execute("mesh.move", &json!({"by": [0, 1, 0]})).unwrap();
+    assert!(corners(&mut s).iter().all(|c| (c.y - 1.5).abs() < 1e-4), "a metre up in the world is half a unit in the object");
+    s.execute("mesh.scale", &json!({"by": 2})).unwrap();
+    let wide = corners(&mut s);
+    assert!(wide.iter().all(|c| (c.x.abs() - 2.0).abs() < 1e-4 && (c.z.abs() - 2.0).abs() < 1e-4), "the face doubles around its middle: {wide:?}");
+    assert!(wide.iter().all(|c| (c.y - 1.5).abs() < 1e-4), "and stays at its height");
+    s.execute("mesh.rotate", &json!({"by": [0, 45, 0]})).unwrap();
+    let turned = corners(&mut s);
+    assert!(turned.iter().any(|c| c.x.abs() < 1e-3), "turned an eighth about its middle, a corner lies on an axis: {turned:?}");
+    assert!(s.execute("mesh.scale", &json!({"by": 0})).is_err());
+
+    let history = s.call("session.history", &json!({})).unwrap();
+    let labels: Vec<&str> = history["undo"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(labels[labels.len() - 3..], ["Move", "Scale", "Rotate"]);
+    for _ in 0..3 {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+    assert!(corners(&mut s).iter().all(|c| (c.y - 1.0).abs() < 1e-4 && (c.x.abs() - 1.0).abs() < 1e-4), "undo takes each change back");
+    assert_eq!(s.mode(), Mode::Edit, "and Edit mode goes on");
+}
+
+#[test]
+fn a_mesh_of_triangles_keeps_its_polygons_once_changed_and_undo_takes_it_back() {
+    let mut s = Session::new();
+    s.execute("object.addSphere", &json!({"detail": 1})).unwrap();
+    let faces = |s: &mut Session| s.call("scene.objects", &json!({})).unwrap()[0]["faces"].clone();
+    assert!(faces(&mut s).is_null(), "a sphere of triangles has no polygons of its own");
+    s.execute("mode.edit", &json!({})).unwrap();
+    s.execute("object.selectAll", &json!({})).unwrap();
+    s.execute("mesh.move", &json!({"by": [1, 0, 0]})).unwrap();
+    assert!(faces(&mut s).is_u64(), "once changed in Edit mode, the mesh keeps its polygons");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(faces(&mut s).is_null());
+    assert!(corners(&mut s).iter().all(|c| c.length() < 1.0 + 1e-3), "and Edit mode shows the mesh as it was again");
 }

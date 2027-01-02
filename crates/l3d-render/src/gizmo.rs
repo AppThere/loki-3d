@@ -11,6 +11,7 @@
 //!   one stretches the selection along that axis, and the middle one scales it evenly.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec2, Vec3};
 
@@ -305,9 +306,20 @@ fn closest_on_axis(origin: Vec3, axis: Vec3, ray: &Ray) -> Option<f32> {
 
 impl RenderScene {
     /// The scene as it looks once `edit` is made to the selection: every object carried by a selected one is moved,
-    /// turned or scaled with it, as the engine's transform commands would leave it.
+    /// turned or scaled with it, as the engine's transform commands would leave it. In Edit mode the selected
+    /// elements move instead, as the engine's `mesh.*` transform commands would leave them.
     pub fn edited(&self, edit: &Edit) -> Self {
         let mut out = self.clone();
+        if let (Some(overlay), Some(frame)) = (&mut out.edit, self.active)
+            && let Ok(moved) = overlay.moved(edit.apply(Mat4::IDENTITY, frame))
+        {
+            let (triangles, _) = moved.to_tri_mesh();
+            let triangles = Arc::new(triangles);
+            for m in out.meshes.iter_mut().filter(|m| m.id == overlay.object) {
+                m.mesh = Arc::clone(&triangles);
+            }
+            overlay.mesh = Arc::new(moved);
+        }
         for m in &mut out.meshes {
             if let Some(carrier) = m.carrier {
                 m.model = edit.apply(m.model, carrier);

@@ -327,7 +327,7 @@ fn edited_cube(kind: l3d_mesh::ElementKind, selected: Vec<l3d_mesh::Element>) ->
         meshes: vec![MeshInstance { id: 1, mesh: Arc::new(mesh), model: Mat4::IDENTITY, selected: false, carrier: None }],
         empties: Vec::new(),
         active: None,
-        edit: Some(crate::EditOverlay { mesh: polygons, model: Mat4::IDENTITY, kind, selected }),
+        edit: Some(crate::EditOverlay { object: 1, mesh: polygons, model: Mat4::IDENTITY, kind, selected }),
     }
 }
 
@@ -388,4 +388,27 @@ fn edit_mode_draws_a_selected_element_bigger_and_in_the_selection_colour() {
     assert!(changed(at.x + 3.0, at.y + 3.0), "the selected corner's mark is drawn bigger, in another colour");
     let (cx, cy) = (100.0, 50.0);
     assert!(!changed(cx, cy), "the middle of the face, away from the corner, is drawn as it was");
+}
+
+#[test]
+fn dragging_in_edit_mode_moves_only_the_selected_elements_until_the_drag_ends() {
+    use l3d_mesh::{Element, ElementKind};
+    let mut scene = edited_cube(ElementKind::Face, Vec::new());
+    let top = scene.edit.as_ref().and_then(|e| e.mesh.faces().find(|f| e.mesh.face_normal(*f).is_some_and(|n| n.y > 0.9))).expect("a top face");
+    if let Some(edit) = &mut scene.edit {
+        edit.selected = vec![Element::Face(top)];
+    }
+    scene.active = scene.edit.as_ref().and_then(crate::EditOverlay::frame);
+    let frame = scene.active.expect("handles for the selected face");
+    assert!(frame.transform_point3(Vec3::ZERO).distance(Vec3::Y) < 1e-4, "the handles sit in the middle of the top face");
+
+    let moved = scene.edited(&crate::Edit::Move(Vec3::Y));
+    let edit = moved.edit.as_ref().expect("still editing");
+    let heights: Vec<f32> = edit.mesh.verts().filter_map(|v| edit.mesh.position(v)).map(|p| p.y).collect();
+    assert_eq!(heights.iter().filter(|y| **y > 1.5).count(), 4, "the top face's corners rise: {heights:?}");
+    assert_eq!(heights.iter().filter(|y| **y < -0.5).count(), 4, "the bottom ones stay");
+    let (_, hi) = moved.meshes[0].mesh.bounds().expect("a mesh");
+    assert!(hi.y > 1.5, "the drawn mesh shows the move too");
+    let (_, before) = scene.meshes[0].mesh.bounds().expect("a mesh");
+    assert!(before.y < 1.5, "the scene the drag started from is left as it was");
 }

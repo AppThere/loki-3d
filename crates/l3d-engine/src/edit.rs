@@ -8,8 +8,10 @@
 
 use std::sync::Arc;
 
+use l3d_core::Mat4;
 use l3d_core::{Id, ObjectKind};
-use l3d_mesh::{EditMesh, Element, ElementKind};
+use l3d_mesh::{EditMesh, Element, ElementKind, TriMesh};
+use l3d_render::EditOverlay;
 use serde_json::{Value, json};
 
 use crate::{Mode, Session};
@@ -20,6 +22,9 @@ pub(crate) struct EditState {
     pub(crate) object: Id,
     /// The object's polygons, shared with the document when it has them.
     pub(crate) mesh: Arc<EditMesh>,
+    /// The triangles the document drew the object with when `mesh` was opened, to tell when an undo or a tool has
+    /// replaced them.
+    pub(crate) triangles: Arc<TriMesh>,
     /// The selected elements, the active one last.
     pub(crate) selected: Vec<Element>,
 }
@@ -37,17 +42,22 @@ impl Session {
         self.can_edit()?;
         let id = *self.selection.last().ok_or("select a mesh object to edit it")?;
         if self.edit.as_ref().is_none_or(|e| e.object != id) {
-            let mesh = match self.polygons.get(&id) {
-                Some(p) => Arc::clone(p),
-                None => {
-                    let triangles = self.meshes.get(&id).ok_or("only a mesh object can be edited")?;
-                    Arc::new(EditMesh::from_tri_mesh_welded(triangles)?.0)
-                }
-            };
-            self.edit = Some(EditState { object: id, mesh, selected: Vec::new() });
+            let (mesh, triangles) = self.open_polygons(id)?;
+            self.edit = Some(EditState { object: id, mesh, triangles, selected: Vec::new() });
         }
         self.mode = Mode::Edit;
         Ok(self.edit_json())
+    }
+
+    /// The polygons to edit object `id` with, and the triangles they stand for: its own polygons, or its triangles
+    /// with their splits joined when it has none.
+    fn open_polygons(&self, id: Id) -> Result<(Arc<EditMesh>, Arc<TriMesh>), String> {
+        let triangles = self.meshes.get(&id).ok_or("only a mesh object can be edited")?;
+        let mesh = match self.polygons.get(&id) {
+            Some(p) => Arc::clone(p),
+            None => Arc::new(EditMesh::from_tri_mesh_welded(triangles)?.0),
+        };
+        Ok((mesh, Arc::clone(triangles)))
     }
 
     /// Keeps Edit mode in step with the document after a change: it ends when the edited object is gone or no longer
@@ -67,12 +77,21 @@ impl Session {
             self.mode = Mode::Object;
             return;
         }
-        if let Some(polygons) = self.polygons.get(&edit.object)
-            && !Arc::ptr_eq(polygons, &edit.mesh)
-        {
-            edit.mesh = Arc::clone(polygons);
-            let mesh = &edit.mesh;
-            edit.selected.retain(|e| mesh.contains(*e));
+        let object = edit.object;
+        if self.meshes.get(&object).is_some_and(|t| Arc::ptr_eq(t, &edit.triangles)) {
+            return;
+        }
+        match self.open_polygons(object) {
+            Ok((mesh, triangles)) => {
+                if let Some(edit) = &mut self.edit {
+                    edit.selected.retain(|e| mesh.contains(*e));
+                    (edit.mesh, edit.triangles) = (mesh, triangles);
+                }
+            }
+            Err(_) => {
+                self.edit = None;
+                self.mode = Mode::Object;
+            }
         }
     }
 
@@ -147,6 +166,38 @@ impl Session {
                 edit.mesh.element(kind, n).ok_or_else(|| format!("the mesh has no {} {n}", kind.name()))
             })
             .collect()
+    }
+
+    /// What the views draw of Edit mode: the edited mesh where the object is, and its selection.
+    pub(crate) fn edit_overlay(&self) -> Option<EditOverlay> {
+        let edit = self.editing().ok()?;
+        let model = self.scene.world_matrix(edit.object)?;
+        Some(EditOverlay { object: edit.object.get(), mesh: Arc::clone(&edit.mesh), model, kind: self.element_kind, selected: edit.selected.clone() })
+    }
+
+    /// Why the selected elements can't be moved now, if they can't.
+    pub(crate) fn can_transform_elements(&self) -> Result<(), String> {
+        if self.editing()?.selected.is_empty() { Err("select vertices, edges or faces first".to_owned()) } else { Ok(()) }
+    }
+
+    /// Moves what the selected elements cover by `world`, a change made in the world's space, as a change to the
+    /// document. The mesh keeps its polygons from then on. A mesh read from a file is written from these polygons
+    /// from then on too, in place of the file's own copy.
+    pub(crate) fn transform_elements(&mut self, world: impl FnOnce(Mat4) -> Mat4) -> Result<Value, String> {
+        self.can_transform_elements()?;
+        let overlay = self.edit_overlay().ok_or("this works in Edit mode")?;
+        let frame = overlay.frame().ok_or("select vertices, edges or faces first")?;
+        let mesh = overlay.moved(world(frame))?;
+        self.set_polygons(self.editing()?.object, mesh);
+        Ok(self.edit_json())
+    }
+
+    /// Replaces object `id`'s polygons, and the triangles cut from them.
+    pub(crate) fn set_polygons(&mut self, id: Id, polygons: EditMesh) {
+        let (triangles, _) = polygons.to_tri_mesh();
+        self.meshes.insert(id, Arc::new(triangles));
+        self.polygons.insert(id, Arc::new(polygons));
+        self.sources.remove(&id);
     }
 
     /// `session.edit`: which object is being edited, the kind the pointer picks, the selected elements' ids (the

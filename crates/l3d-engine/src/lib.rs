@@ -45,8 +45,10 @@
 //!
 //! In Edit mode (`mode.edit`, on the active mesh object) a click picks a vertex, edge or face of the mesh instead, as
 //! `mesh.selectVertices`, `mesh.selectEdges` and `mesh.selectFaces` choose, and Shift-clicking adds to that selection
-//! the same way. `object.selectAll` and `object.selectNone` then act on the elements. Changing the mesh comes with
-//! phase 2's tools.
+//! the same way. `object.selectAll` and `object.selectNone` then act on the elements. With the move, turn or scale tool
+//! the handles sit in the middle of the selected elements and drag them, and `mesh.move`, `mesh.rotate` and
+//! `mesh.scale` do the same by numbers. A mesh changed in Edit mode keeps its polygons from then on, and one read
+//! from a file is written from them in place of the file's own copy.
 //!
 //! Every command that changes the document is one undo step, and a command that fails changes nothing. Selecting is
 //! not a change to the document.
@@ -63,7 +65,7 @@ use l3d_io::project::ProjectObject;
 pub use l3d_io::usd::Format as UsdFormat;
 use l3d_io::{Carried, ExportObject, Imported, Source};
 use l3d_mesh::{EditMesh, ElementKind, TriMesh};
-use l3d_render::{Edit, EditOverlay, EmptyInstance, MeshInstance, RenderScene, Style};
+use l3d_render::{Edit, EmptyInstance, MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
 
 mod commands;
@@ -443,13 +445,13 @@ impl Session {
     /// each moves with when the selection is dragged by its handles.
     fn render_scene(&self) -> RenderScene {
         let editing = self.editing().ok();
-        // In Edit mode the handles, which move objects, are put away, and the edited object is drawn plain so its
-        // selected elements stand out.
-        let active = if editing.is_some() { None } else { self.selection.last().and_then(|id| self.scene.world_matrix(*id)) };
-        let edit = editing.and_then(|e| {
-            let model = self.scene.world_matrix(e.object)?;
-            Some(EditOverlay { mesh: Arc::clone(&e.mesh), model, kind: self.element_kind, selected: e.selected.clone() })
-        });
+        // In Edit mode the handles move the selected elements, so they sit in the middle of them, and the edited
+        // object is drawn plain so its selected elements stand out.
+        let edit = self.edit_overlay();
+        let active = match &edit {
+            Some(overlay) => overlay.frame(),
+            None => self.selection.last().and_then(|id| self.scene.world_matrix(*id)),
+        };
         let mut out = RenderScene { active, edit, ..RenderScene::default() };
         for o in self.scene.objects() {
             let Some(model) = self.scene.world_matrix(o.id) else { continue };
@@ -501,10 +503,13 @@ impl Session {
                 ViewAction::PickElement(p) => self.apply_element_pick(p.element, p.mesh, p.extend),
                 ViewAction::Edit(edit) => {
                     let (id, by) = match edit {
-                        Edit::Move(by) => ("object.move", by.to_array()),
-                        Edit::Rotate { axis, degrees } => ("object.rotate", std::array::from_fn(|i| if i == axis { degrees } else { 0.0 })),
-                        Edit::Scale(factors) => ("object.scale", factors.to_array()),
+                        Edit::Move(by) => ("move", by.to_array()),
+                        Edit::Rotate { axis, degrees } => ("rotate", std::array::from_fn(|i| if i == axis { degrees } else { 0.0 })),
+                        Edit::Scale(factors) => ("scale", factors.to_array()),
                     };
+                    // In Edit mode the handles move the selected elements.
+                    let id = format!("{}.{id}", if self.mode == Mode::Edit { "mesh" } else { "object" });
+                    let id = id.as_str();
                     if let Err(e) = self.execute(id, &json!({"by": by})) {
                         view.with(|v| v.note_error(e));
                     }

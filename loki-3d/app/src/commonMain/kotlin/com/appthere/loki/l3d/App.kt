@@ -284,7 +284,7 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
         optionsBar = {
             Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 // In Edit mode, what a click picks. The kind on is marked with a tick as well as by colour, and reads
-                // as selected to screen readers. The handles move objects, so their tools wait for Object mode.
+                // as selected to screen readers. The tools after them move the selected elements.
                 if (state.mode == "edit") {
                     for ((kind, command, label) in ELEMENT_KINDS) {
                         val on = state.elementKind == kind
@@ -300,7 +300,7 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                         }
                     }
                 }
-                for ((name, label, icon) in TOOLS.takeIf { state.mode != "edit" }.orEmpty()) {
+                for ((name, label, icon) in TOOLS) {
                     IconToggleButton(
                         checked = stats.tool == name,
                         onCheckedChange = { run("view.tool", mapOf("tool" to name)) },
