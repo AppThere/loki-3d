@@ -472,6 +472,70 @@ impl Session {
         Ok(self.keep_changed_faces(object, mesh, &out.faces))
     }
 
+    /// Why the selection's edges can't be marked or cleared as seams now, if they can't.
+    pub(crate) fn can_mark_seams(&self) -> Result<(), String> {
+        let edit = self.editing()?;
+        if edit.mesh.cover(&edit.selected).edges.is_empty() { Err("select the edges to cut the surface open along".to_owned()) } else { Ok(()) }
+    }
+
+    /// Marks every edge the selection covers as a UV seam, or with `seam` false clears the mark, and says how many
+    /// edges changed and how many seams the mesh has. The selection stays.
+    pub(crate) fn mark_seams(&mut self, seam: bool) -> Result<Value, String> {
+        self.can_mark_seams()?;
+        let edit = self.editing()?;
+        let (object, mut mesh, selected) = (edit.object, EditMesh::clone(&edit.mesh), edit.selected.clone());
+        let edges: Vec<EdgeId> = mesh.cover(&selected).edges.into_iter().filter(|e| mesh.is_seam(*e) != seam).collect();
+        if edges.is_empty() {
+            return Err(if seam { "the selected edges are seams already" } else { "none of the selected edges is a seam" }.to_owned());
+        }
+        for e in &edges {
+            mesh.set_seam(*e, seam)?;
+        }
+        let mut value = self.keep_changed(object, mesh, &selected);
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("changed".to_owned(), json!(edges.len()));
+        }
+        Ok(value)
+    }
+
+    /// Why the mesh can't be unwrapped now, if it can't.
+    pub(crate) fn can_unwrap(&self) -> Result<(), String> {
+        let edit = self.editing()?;
+        if edit.mesh.face_count() == 0 {
+            Err("the mesh has no faces to unwrap".to_owned())
+        } else if edit.mesh.face_count() > l3d_ops::MAX_UNWRAP_FACES {
+            Err(format!("unwrap lays out up to {} faces, and this mesh has {}", l3d_ops::MAX_UNWRAP_FACES, edit.mesh.face_count()))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Lays every face of the edited mesh out on the texture square, cut open along its seams, `margin` of the square
+    /// apart, and says how many pieces it made and how many of them close up on themselves with no seam to open them.
+    /// The selection stays.
+    pub(crate) fn unwrap(&mut self, margin: f32) -> Result<Value, String> {
+        self.can_unwrap()?;
+        let edit = self.editing()?;
+        let (object, mut mesh, selected) = (edit.object, EditMesh::clone(&edit.mesh), edit.selected.clone());
+        let out = l3d_ops::unwrap(&mut mesh, margin)?;
+        let mut value = self.keep_changed(object, mesh, &selected);
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("charts".to_owned(), json!(out.charts));
+            fields.insert("closed".to_owned(), json!(out.closed));
+        }
+        Ok(value)
+    }
+
+    /// `mesh.uvs`: in Edit mode, where each face's corners sit on the texture, `{"faces": [[[u, v], …], …],
+    /// "missing"}`, for the faces that have a place at every corner, and how many faces have none yet.
+    pub(crate) fn uvs_json(&self) -> Result<Value, String> {
+        let mesh = &self.editing()?.mesh;
+        let placed: Vec<Value> =
+            mesh.faces().filter_map(|f| mesh.face_uvs(f)).map(|uvs| json!(uvs.iter().map(|p| p.to_array()).collect::<Vec<_>>())).collect();
+        let missing = mesh.face_count() - placed.len();
+        Ok(json!({"faces": placed, "missing": missing}))
+    }
+
     /// Replaces object `id`'s polygons, and the triangles its modifier stack makes of them.
     pub(crate) fn set_polygons(&mut self, id: Id, polygons: EditMesh) {
         self.polygons.insert(id, Arc::new(polygons));
@@ -485,7 +549,8 @@ impl Session {
     }
 
     /// `session.edit`: which object is being edited, the kind the pointer picks, the selected elements' ids (the
-    /// active one last) and how many of each kind the mesh has. `object` is null outside Edit mode.
+    /// active one last), how many of each kind the mesh has, how many edges are UV seams and how many faces have a
+    /// place on the texture. `object` is null outside Edit mode.
     pub(crate) fn edit_json(&self) -> Value {
         let kind = self.element_kind.name();
         match self.editing() {
@@ -497,6 +562,8 @@ impl Session {
                 "vertices": edit.mesh.vert_count(),
                 "edges": edit.mesh.edge_count(),
                 "faces": edit.mesh.face_count(),
+                "seams": edit.mesh.seam_count(),
+                "unwrapped": edit.mesh.uv_face_count(),
             }),
             Err(_) => json!({"object": null, "kind": kind, "selected": [], "active": null}),
         }

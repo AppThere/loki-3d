@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use slotmap::{SlotMap, new_key_type};
 
 use crate::TriMesh;
@@ -52,6 +52,8 @@ struct Edge {
     disk: [Disk; 2],
     /// One loop of the edge's radial cycle, or `None` for an edge with no face.
     radial: Option<LoopId>,
+    /// Whether the edge is a UV seam, where an unwrap cuts the surface open.
+    seam: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -64,12 +66,27 @@ struct Loop {
     prev: LoopId,
     radial_next: LoopId,
     radial_prev: LoopId,
+    /// Where the corner sits on the texture, when the face has been unwrapped.
+    uv: Option<Vec2>,
 }
 
 #[derive(Clone, Debug)]
 struct Face {
     first: LoopId,
     len: usize,
+}
+
+/// A mesh as plain polygons, with what is marked on them: see [`EditMesh::to_polygon_data`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PolygonData {
+    pub points: Vec<Vec3>,
+    /// Each face's corners as indices into `points`, in order, counter-clockwise seen from the side it faces.
+    pub faces: Vec<Vec<u32>>,
+    /// The edges marked as UV seams, each as the indices of its two points.
+    pub seams: Vec<[u32; 2]>,
+    /// Each face's corners' texture places, in the order of `faces`; `None` for a corner with none, and empty when no
+    /// corner of the mesh has one.
+    pub uvs: Vec<Vec<Option<Vec2>>>,
 }
 
 /// A mesh to edit: see the [module](self) for how it is linked.
@@ -219,7 +236,7 @@ impl EditMesh {
         if let Some(e) = self.edge_between(a, b) {
             return Ok(e);
         }
-        let e = self.edges.insert_with_key(|k| Edge { verts: [a, b], disk: [Disk { prev: k, next: k }; 2], radial: None });
+        let e = self.edges.insert_with_key(|k| Edge { verts: [a, b], disk: [Disk { prev: k, next: k }; 2], radial: None, seam: false });
         self.disk_insert(e, 0);
         self.disk_insert(e, 1);
         Ok(e)
@@ -256,7 +273,9 @@ impl EditMesh {
         let loops: Vec<LoopId> = corners
             .iter()
             .zip(&edges)
-            .map(|(&vert, &edge)| self.loops.insert_with_key(|k| Loop { vert, edge, face: f, next: k, prev: k, radial_next: k, radial_prev: k }))
+            .map(|(&vert, &edge)| {
+                self.loops.insert_with_key(|k| Loop { vert, edge, face: f, next: k, prev: k, radial_next: k, radial_prev: k, uv: None })
+            })
             .collect();
         for i in 0..n {
             let (l, next, prev) = (loops[i], loops[(i + 1) % n], loops[(i + n - 1) % n]);
@@ -412,6 +431,125 @@ impl EditMesh {
             .into_iter()
             .filter_map(|[a, b, c]| Some([*points.get(a as usize)?, *points.get(b as usize)?, *points.get(c as usize)?]))
             .collect()
+    }
+
+    /// Whether edge `e` is a UV seam; `false` for a missing edge.
+    pub fn is_seam(&self, e: EdgeId) -> bool {
+        self.edges.get(e).is_some_and(|e| e.seam)
+    }
+
+    /// Marks edge `e` as a UV seam, where an unwrap cuts the surface open, or clears the mark. A new edge is no seam.
+    pub fn set_seam(&mut self, e: EdgeId, seam: bool) -> Result<(), String> {
+        self.edges.get_mut(e).ok_or("there is no such edge")?.seam = seam;
+        Ok(())
+    }
+
+    /// How many edges are UV seams.
+    pub fn seam_count(&self) -> usize {
+        self.edges.values().filter(|e| e.seam).count()
+    }
+
+    /// Where each corner of face `f` sits on the texture, in the order of [`face_verts`](Self::face_verts); `None`
+    /// for a missing face or one with a corner that has no place yet. A face a tool makes has none until the mesh is
+    /// unwrapped again.
+    pub fn face_uvs(&self, f: FaceId) -> Option<Vec<Vec2>> {
+        self.face_loops(f)?.into_iter().map(|l| self.loops.get(l)?.uv).collect()
+    }
+
+    /// Sets where each corner of face `f` sits on the texture, in the order of [`face_verts`](Self::face_verts). A
+    /// count that isn't the face's, a place that isn't two numbers, or a missing face is refused.
+    pub fn set_face_uvs(&mut self, f: FaceId, uvs: &[Vec2]) -> Result<(), String> {
+        let loops = self.face_loops(f).ok_or("there is no such face")?;
+        if loops.len() != uvs.len() {
+            return Err(format!("a face with {} corners needs {} texture places, not {}", loops.len(), loops.len(), uvs.len()));
+        }
+        if let Some(bad) = uvs.iter().find(|uv| !uv.is_finite()) {
+            return Err(format!("a texture place must be two numbers, not {bad}"));
+        }
+        for (l, uv) in loops.into_iter().zip(uvs) {
+            if let Some(corner) = self.loops.get_mut(l) {
+                corner.uv = Some(*uv);
+            }
+        }
+        Ok(())
+    }
+
+    /// How many faces have a texture place at every corner.
+    pub fn uv_face_count(&self) -> usize {
+        self.faces.keys().filter(|f| self.face_uvs(*f).is_some()).count()
+    }
+
+    /// Face `f` cut into triangles as [`face_triangles`](Self::face_triangles) cuts it, each as three indices into
+    /// the face's corners; empty for a missing face.
+    pub fn face_triangle_corners(&self, f: FaceId) -> Vec<[usize; 3]> {
+        let points = self.face_points(f);
+        let normal = newell(&points).try_normalize().unwrap_or(Vec3::Z);
+        triangulate(&points, normal).into_iter().map(|t| t.map(|i| i as usize)).collect()
+    }
+
+    /// The mesh as plain polygons with what is marked on them: [`to_polygons`](Self::to_polygons)'s points and faces,
+    /// the seams, and each corner's texture place, for files and for
+    /// [`from_polygon_data`](Self::from_polygon_data) to build again.
+    pub fn to_polygon_data(&self) -> PolygonData {
+        let mut index = slotmap::SecondaryMap::with_capacity(self.verts.len());
+        let mut points = Vec::with_capacity(self.verts.len());
+        for (v, vert) in &self.verts {
+            index.insert(v, points.len() as u32);
+            points.push(vert.position);
+        }
+        let mut faces = Vec::with_capacity(self.faces.len());
+        let mut uvs = Vec::new();
+        let any_uv = self.loops.values().any(|l| l.uv.is_some());
+        for f in self.faces.keys() {
+            let loops = self.face_loops(f).unwrap_or_default();
+            let corners: Vec<&Loop> = loops.iter().filter_map(|l| self.loops.get(*l)).filter(|l| index.contains_key(l.vert)).collect();
+            faces.push(corners.iter().filter_map(|l| index.get(l.vert).copied()).collect());
+            if any_uv {
+                uvs.push(corners.iter().map(|l| l.uv).collect());
+            }
+        }
+        let seams = self.edges.values().filter(|e| e.seam).filter_map(|e| Some([*index.get(e.verts[0])?, *index.get(e.verts[1])?])).collect();
+        PolygonData { points, faces, seams, uvs }
+    }
+
+    /// A mesh from [`PolygonData`], as [`from_polygons`](Self::from_polygons) builds it, with its seams and texture
+    /// places. A seam between points no face or edge joins, or texture places that don't match the faces' corners,
+    /// are refused.
+    pub fn from_polygon_data(data: &PolygonData) -> Result<Self, String> {
+        let mut mesh = Self::new();
+        let mut ids = Vec::with_capacity(data.points.len());
+        for (i, p) in data.points.iter().enumerate() {
+            ids.push(mesh.add_vert(*p).map_err(|e| format!("point {i}: {e}"))?);
+        }
+        if !data.uvs.is_empty() && data.uvs.len() != data.faces.len() {
+            return Err(format!("there are texture places for {} polygons and {} polygons", data.uvs.len(), data.faces.len()));
+        }
+        for (i, polygon) in data.faces.iter().enumerate() {
+            let corners = polygon
+                .iter()
+                .map(|&c| ids.get(c as usize).copied().ok_or_else(|| format!("polygon {i} names point {c}, and there are {}", ids.len())))
+                .collect::<Result<Vec<_>, _>>()?;
+            let f = mesh.add_face(&corners).map_err(|e| format!("polygon {i}: {e}"))?;
+            if let Some(uvs) = data.uvs.get(i) {
+                if uvs.len() != corners.len() {
+                    return Err(format!("polygon {i} has {} corners and {} texture places", corners.len(), uvs.len()));
+                }
+                let loops = mesh.face_loops(f).unwrap_or_default();
+                for (l, uv) in loops.into_iter().zip(uvs) {
+                    if let Some(uv) = uv.filter(|uv| uv.is_finite())
+                        && let Some(corner) = mesh.loops.get_mut(l)
+                    {
+                        corner.uv = Some(uv);
+                    }
+                }
+            }
+        }
+        for (i, [a, b]) in data.seams.iter().enumerate() {
+            let (a, b) = (ids.get(*a as usize).copied(), ids.get(*b as usize).copied());
+            let e = a.zip(b).and_then(|(a, b)| mesh.edge_between(a, b)).ok_or_else(|| format!("seam {i} isn't on an edge"))?;
+            mesh.set_seam(e, true)?;
+        }
+        Ok(mesh)
     }
 
     /// Checks every link: each element names elements that exist, and each cycle closes and holds what it should.

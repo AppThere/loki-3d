@@ -195,6 +195,8 @@ pub struct Style {
     pub empty: Rgb,
     /// What is selected: selected meshes are tinted with it and outlined by their bounding box in it.
     pub selected: Rgb,
+    /// Edges marked as UV seams in Edit mode, which are also drawn wider than the others.
+    pub seam: Rgb,
     /// The pen test's strokes.
     pub stroke: Rgb,
     /// The pen test's tilt marks.
@@ -213,6 +215,7 @@ impl Default for Style {
             wire: [0.20, 0.21, 0.24],
             empty: [0.85, 0.85, 0.85],
             selected: [0.94, 0.63, 0.25],
+            seam: [0.56, 0.06, 0.28],
             stroke: [0.52, 0.69, 0.87],
             tilt: [0.95, 0.75, 0.35],
         }

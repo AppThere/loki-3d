@@ -43,7 +43,11 @@ draws straight onto a window surface of its own.
   their outlines, making a tunnel or a handle, and selects the new faces (`mesh.bridge`). Merge at Centre joins the selected
   vertices into one at their centre (`mesh.mergeAtCentre`), and Merge by Distance welds the selected vertices, or all of
   them when nothing is selected, that lie within a distance of each other in the world, a millimetre unless told
-  otherwise (`mesh.mergeByDistance`); faces that close up go, and coincident faces become one. A mesh read from a file is written
+  otherwise (`mesh.mergeByDistance`); faces that close up go, and coincident faces become one. Mark Seam and Clear Seam
+  mark the selected edges as UV seams, drawn thicker and in their own colour, or clear them (`mesh.markSeam`,
+  `mesh.clearSeam`), and Unwrap lays every face out on the texture square, cut open along the seams, keeping each
+  face's angles as near as it can and each piece at its size against the others (`mesh.unwrap`; `mesh.uvs`
+  gives the layout). A piece that closes up with no seam to open it comes out folded over, and the app says so. A mesh read from a file is written
   from its edited shape once changed, without what the file kept for it besides its shape. Each mesh can carry a stack
   of modifiers, which change the shape the views draw and the exports write while leaving its polygons as they are, the
   cage Edit mode shows (`modifier.add`, `modifier.set`, `modifier.move`, `modifier.apply`, `modifier.remove`,

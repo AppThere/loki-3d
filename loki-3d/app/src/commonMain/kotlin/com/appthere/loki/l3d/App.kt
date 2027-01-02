@@ -145,20 +145,21 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
     var shortcuts by remember { mutableStateOf(emptyMap<Chord, String>()) }
     val scope = rememberCoroutineScope()
 
-    // Every change goes through a command; the window then reads the engine again.
-    fun run(command: String, params: Map<String, Any> = emptyMap(), done: String = "") {
+    // Every change goes through a command; the window then reads the engine again. [describe], when given, words
+    // the message from what the command answered, in place of [done].
+    fun run(command: String, params: Map<String, Any> = emptyMap(), done: String = "", describe: ((JsonElement) -> String)? = null) {
         val c = client ?: return
         scope.launch {
             val result = withContext(Dispatchers.Default) {
                 runCatching {
-                    c.execute(
+                    val answer = c.execute(
                         command,
                         paramsJson(params),
                     )
-                    c.read()
+                    c.read() to (describe?.invoke(answer) ?: done)
                 }
             }
-            result.onSuccess { state = it; message = done; isError = false }
+            result.onSuccess { (read, said) -> state = read; message = said; isError = false }
                 .onFailure { message = it.message ?: tr("The engine refused that."); isError = true }
         }
     }
@@ -349,6 +350,26 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                         enabled = client != null && "mesh.mergeByDistance" !in state.disabled,
                     ) {
                         Text(tr("Merge by Distance"))
+                    }
+                    // Marks the selected edges as UV seams, where an unwrap cuts the surface open, or clears them.
+                    TextButton(
+                        onClick = { run("mesh.markSeam", done = tr("Marked the selected edges as seams.")) },
+                        enabled = client != null && "mesh.markSeam" !in state.disabled,
+                    ) {
+                        Text(tr("Mark Seam"))
+                    }
+                    TextButton(
+                        onClick = { run("mesh.clearSeam", done = tr("Cleared the seams from the selected edges.")) },
+                        enabled = client != null && "mesh.clearSeam" !in state.disabled,
+                    ) {
+                        Text(tr("Clear Seam"))
+                    }
+                    // Lays every face out on the texture, cut open along the seams, and says how many pieces it made.
+                    TextButton(
+                        onClick = { run("mesh.unwrap", describe = ::unwrapMessage) },
+                        enabled = client != null && "mesh.unwrap" !in state.disabled,
+                    ) {
+                        Text(tr("Unwrap"))
                     }
                 }
                 for ((name, label, icon) in TOOLS) {

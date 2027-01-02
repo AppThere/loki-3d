@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use glam::Vec2;
+
 use super::*;
 
 #[test]
@@ -304,4 +306,36 @@ fn an_element_number_names_it_until_it_is_deleted() {
     assert_eq!(mesh.element(ElementKind::Face, number + 12345), None);
     mesh.remove_face(face).unwrap();
     assert_eq!(mesh.element(ElementKind::Face, number), None);
+}
+
+#[test]
+fn seams_and_texture_places_survive_plain_polygons_and_a_new_face_has_no_place() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let faces: Vec<FaceId> = mesh.faces().collect();
+    let edge = mesh.face_edges(faces[0])[0];
+    mesh.set_seam(edge, true).unwrap();
+    let square = [Vec2::new(0.0, 0.0), Vec2::new(0.5, 0.0), Vec2::new(0.5, 0.5), Vec2::new(0.0, 0.5)];
+    mesh.set_face_uvs(faces[0], &square).unwrap();
+    assert!(mesh.set_face_uvs(faces[1], &square[..3]).is_err(), "a square face needs four places");
+    assert!(mesh.set_face_uvs(faces[1], &[Vec2::NAN; 4]).is_err(), "a place must be numbers");
+    assert_eq!((mesh.seam_count(), mesh.uv_face_count()), (1, 1));
+
+    let data = mesh.to_polygon_data();
+    let again = EditMesh::from_polygon_data(&data).unwrap();
+    again.validate().unwrap();
+    assert_eq!(again.to_polygon_data(), data, "the same polygons, seams and places come back");
+    assert_eq!((again.seam_count(), again.uv_face_count()), (1, 1));
+    let placed = again.faces().find(|f| again.face_uvs(*f).is_some()).unwrap();
+    assert_eq!(again.face_uvs(placed).unwrap(), square);
+
+    let mut grown = again.clone();
+    let v: Vec<VertId> = grown.face_verts(placed);
+    let extra = grown.add_vert(Vec3::splat(5.0)).unwrap();
+    let f = grown.add_face(&[v[0], extra, v[1]]).unwrap();
+    assert!(grown.face_uvs(f).is_none(), "a new face waits for the next unwrap");
+    assert!(!grown.is_seam(grown.edge_between(v[0], extra).unwrap()), "and a new edge is no seam");
+
+    let mut bad = data.clone();
+    bad.seams.push([0, 7]);
+    assert!(EditMesh::from_polygon_data(&bad).is_err(), "opposite corners of the cube share no edge");
 }

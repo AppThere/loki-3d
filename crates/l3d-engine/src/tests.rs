@@ -1276,3 +1276,57 @@ fn a_boolean_follows_its_cutter_as_it_moves_and_lets_go_when_it_is_deleted() {
     assert!((enclosed(&s.meshes[&body]) - whole).abs() < whole * 1e-3, "with the cutter gone the body is whole again");
     assert_eq!(s.stack_json(body)["modifiers"][0]["object"], cutter.get(), "the modifier keeps its setting");
 }
+
+#[test]
+fn seams_cut_a_cube_into_pieces_on_the_texture_and_a_project_keeps_them() {
+    let mut s = Session::new();
+    let cube = s.execute("object.addCube", &json!({})).unwrap()["id"].clone();
+    s.execute("mode.edit", &json!({})).unwrap();
+    s.execute("mesh.selectEdges", &json!({})).unwrap();
+    assert!(s.execute("mesh.markSeam", &json!({})).is_err(), "nothing is selected");
+    let fresh = edit(&mut s);
+    assert_eq!((fresh["seams"].as_u64(), fresh["unwrapped"].as_u64()), (Some(0), Some(0)));
+
+    // Unwrapped with no seam, the cube closes up on itself and is reported so.
+    let closed = s.execute("mesh.unwrap", &json!({})).unwrap();
+    assert_eq!((closed["charts"].as_u64(), closed["closed"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(edit(&mut s)["unwrapped"], fresh["faces"], "every face has a place on the texture");
+    assert!(s.execute("mesh.unwrap", &json!({"margin": 0.9})).is_err(), "a margin wider than the pieces is refused");
+
+    // Every edge a seam: six separate squares, each inside the texture square.
+    s.execute("object.selectAll", &json!({})).unwrap();
+    let marked = s.execute("mesh.markSeam", &json!({})).unwrap();
+    assert_eq!(marked["changed"], fresh["edges"]);
+    assert!(s.execute("mesh.markSeam", &json!({})).is_err(), "they are seams already");
+    let cut = s.execute("mesh.unwrap", &json!({"margin": 0.05})).unwrap();
+    assert_eq!((cut["charts"].as_u64(), cut["closed"].as_u64()), (Some(6), Some(0)));
+    let uvs = s.call("mesh.uvs", &json!({})).unwrap();
+    assert_eq!(uvs["missing"], json!(0));
+    let corners: Vec<f64> = uvs["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|f| f.as_array().into_iter().flatten())
+        .flat_map(|p| p.as_array().into_iter().flatten())
+        .filter_map(Value::as_f64)
+        .collect();
+    assert_eq!(corners.len(), 6 * 4 * 2);
+    assert!(corners.iter().all(|c| (0.0..=1.0).contains(c)), "every corner lies on the texture square");
+
+    // A project keeps the seams and the places, and undo takes the unwrap back.
+    s.execute("mode.object", &json!({})).unwrap();
+    let bytes = s.save_project().unwrap();
+    let mut opened = Session::new();
+    assert!(opened.open_project(&bytes).unwrap().is_empty());
+    opened.execute("object.select", &json!({"ids": [cube]})).unwrap();
+    opened.execute("mode.edit", &json!({})).unwrap();
+    let reopened = edit(&mut opened);
+    assert_eq!((reopened["seams"].clone(), reopened["unwrapped"].clone()), (fresh["edges"].clone(), fresh["faces"].clone()));
+    assert_eq!(opened.call("mesh.uvs", &json!({})).unwrap(), uvs);
+
+    s.execute("mode.edit", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.call("mesh.uvs", &json!({})).unwrap()["faces"].as_array().map(Vec::len), Some(6), "undo brings back the closed layout");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(edit(&mut s)["seams"], json!(0), "and then takes the seams off");
+}

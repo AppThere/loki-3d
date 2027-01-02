@@ -14,12 +14,15 @@
 //!   relative to the parent, as `{"translation", "rotation", "scale"}`, the rotation in degrees about X, then Y, then
 //!   Z.
 //! * `session.selection`: `{"selected": [ids], "active": id or null}`, the active object being the one selected last.
-//! * `session.edit`: in Edit mode, `{"object", "kind", "selected": [ids], "active", "vertices", "edges", "faces"}`:
-//!   the edited object, the kind of element the pointer picks (`vertex`, `edge` or `face`), the selected elements
-//!   (the active one last) and how many of each the mesh has. `object` is null outside Edit mode.
+//! * `session.edit`: in Edit mode, `{"object", "kind", "selected": [ids], "active", "vertices", "edges", "faces",
+//!   "seams", "unwrapped"}`: the edited object, the kind of element the pointer picks (`vertex`, `edge` or `face`), the
+//!   selected elements (the active one last), how many of each the mesh has, how many edges are UV seams and how
+//!   many faces have a place on the texture. `object` is null outside Edit mode.
 //! * `mesh.elements`: in Edit mode, `{"kind", "elements": [{"id", "position", "selected"}]}`, every element of the
 //!   kind the pointer picks, where it is in the object's own space (a vertex's place, an edge's middle, a face's
 //!   centre), for choosing ids to pass to `mesh.select`.
+//! * `mesh.uvs`: in Edit mode, `{"faces": [[[u, v], …], …], "missing"}`, where the corners of each face that has been
+//!   unwrapped sit on the texture square, and how many faces have no place yet.
 //! * `modifier.list`: `{"id"?}` (the active object when left out) answers `{"object", "modifiers", "triangles"}`, the
 //!   object's modifier stack top to bottom, each as `{"type", "name", "enabled", …settings}`, and the triangles the
 //!   finished shape draws as. `modifier.add`, `modifier.set`, `modifier.move`, `modifier.apply` and `modifier.remove`
@@ -59,7 +62,9 @@
 //! selects the new ring; `mesh.bevel` cuts off the selected edges with a new face each, and selects those;
 //! `mesh.knife` cuts faces along a straight line across the view, which the knife tool draws with a drag, and selects
 //! the new edges; `mesh.bridge` joins two runs of border edges, or the outlines of two selected faces it takes out,
-//! with a band of faces, and selects it; `mesh.mergeAtCentre` and `mesh.mergeByDistance` join vertices into one. A mesh
+//! with a band of faces, and selects it; `mesh.mergeAtCentre` and `mesh.mergeByDistance` join vertices into one;
+//! `mesh.markSeam` and `mesh.clearSeam` mark the selected edges as UV seams or clear them, and `mesh.unwrap` lays every
+//! face out flat on the texture square, cut open along the seams. A mesh
 //! changed in Edit mode keeps its polygons from then on, and one read from a file is written
 //! from them in place of the file's own copy.
 //!
@@ -390,6 +395,7 @@ impl Session {
             "session.selection" => Ok(self.selection_json()),
             "session.edit" => Ok(self.edit_json()),
             "mesh.elements" => self.elements_json(),
+            "mesh.uvs" => self.uvs_json(),
             "modifier.list" => self.list_modifiers(params),
             "session.document" => Ok(json!({"path": self.path.as_ref().map(|p| p.display().to_string())})),
             "session.history" => Ok(json!({"undo": self.history.undo_labels(), "redo": self.history.redo_labels()})),
@@ -689,6 +695,7 @@ fn style_param(value: Option<&Value>, base: Style) -> Result<Style, String> {
             "wire" => &mut style.wire,
             "empty" => &mut style.empty,
             "selected" => &mut style.selected,
+            "seam" => &mut style.seam,
             "stroke" => &mut style.stroke,
             "tilt" => &mut style.tilt,
             other => return Err(format!("a style has no colour {other}")),

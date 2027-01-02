@@ -66,13 +66,15 @@ class ViewPalette(
     val empty: Color,
     /** What is selected: the engine tints selected meshes with it and outlines their bounds, so it is never colour alone. */
     val selected: Color,
+    /** Edges marked as UV seams in Edit mode: the engine also draws them wider than other edges, so never colour alone. */
+    val seam: Color,
     /** The pen test's strokes and tilt marks. */
     val stroke: Color,
     val tilt: Color,
 ) {
     /** As `viewport.style` takes it: each colour `[r, g, b]` from 0 to 1. */
     fun toStyle(): JsonObject = buildJsonObject {
-        for ((name, c) in listOf("background" to background, "grid" to grid, "axis_x" to axisX, "axis_y" to axisY, "axis_z" to axisZ, "mesh" to mesh, "wire" to wire, "empty" to empty, "selected" to selected, "stroke" to stroke, "tilt" to tilt)) {
+        for ((name, c) in listOf("background" to background, "grid" to grid, "axis_x" to axisX, "axis_y" to axisY, "axis_z" to axisZ, "mesh" to mesh, "wire" to wire, "empty" to empty, "selected" to selected, "seam" to seam, "stroke" to stroke, "tilt" to tilt)) {
             put(name, buildJsonArray { add(c.red); add(c.green); add(c.blue) })
         }
     }
@@ -88,6 +90,7 @@ val LightView = ViewPalette(
     wire = Color(0xFF3A3F47),
     empty = Color(0xFF1F6FC5),
     selected = Color(0xFFB85C00),
+    seam = Color(0xFF9C1050),
     stroke = Color(0xFF1F6FC5),
     tilt = Color(0xFFB86A12),
 )
@@ -102,6 +105,7 @@ val DarkView = ViewPalette(
     wire = Color(0xFF2A2D33),
     empty = Color(0xFF84B0DF),
     selected = Color(0xFFF0A040),
+    seam = Color(0xFF8E1048),
     stroke = Color(0xFF84B0DF),
     tilt = Color(0xFFE8A54A),
 )

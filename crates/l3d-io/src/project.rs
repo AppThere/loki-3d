@@ -22,7 +22,10 @@
 //! * A mesh object made or edited as polygons also has them, in the entry its `polygons` names: the bytes `L3DP`, a
 //!   `u32` version (1), then `u32` counts of points, faces and corners, each point as three `f32`s, each face's number
 //!   of corners as a `u32`, and every face's corners in turn as `u32` indices into the points. Its `mesh` is those
-//!   polygons cut into triangles, so a reader that doesn't know `polygons` still shows the shape.
+//!   polygons cut into triangles, so a reader that doesn't know `polygons` still shows the shape. Polygons with UV
+//!   seams or texture places are written as version 2, which goes on with a `u32` count of seams, each seam as the
+//!   `u32` indices of its two points, then a `u32` that is 1 when texture places follow and 0 when none do, and the
+//!   places: two `f32`s for every corner, in the order of the corners, with not-a-number for a corner with none.
 //! * A mesh object with a modifier stack lists it under `modifiers`, first to last, each as
 //!   `{"type", "name", "enabled", …settings}` (for example `{"type": "mirror", "name": "Mirror", "enabled": true,
 //!   "axes": [true, false, false], "merge": true, "distance": 0.001}`). The stack runs over its `polygons`, and its
@@ -37,9 +40,9 @@ use std::collections::HashSet;
 use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use l3d_core::{Id, ObjectKind, Transform};
-use l3d_mesh::{EditMesh, TriMesh};
+use l3d_mesh::{EditMesh, PolygonData, TriMesh};
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -59,7 +62,9 @@ const MAX_ENTRY: u64 = 2 << 30;
 const MESH_MAGIC: &[u8; 4] = b"L3DM";
 const MESH_VERSION: u32 = 1;
 const POLYGONS_MAGIC: &[u8; 4] = b"L3DP";
-const POLYGONS_VERSION: u32 = 1;
+/// The polygons' layout: version 2 adds seams and texture places, and is written only when a mesh has some, so a mesh
+/// without them reads in older versions of Loki 3D.
+const POLYGONS_VERSION: u32 = 2;
 
 /// One object of a project.
 #[derive(Clone, Debug)]
@@ -378,13 +383,14 @@ fn decode_mesh(bytes: &[u8]) -> Result<TriMesh, String> {
 
 /// Polygons in the project's layout (see the module's docs).
 fn encode_polygons(mesh: &EditMesh) -> Result<Vec<u8>, String> {
-    let (points, faces) = mesh.to_polygons();
+    let PolygonData { points, faces, seams, uvs } = mesh.to_polygon_data();
     let too_big = || "a mesh has more polygons than a project file can count".to_owned();
     let corners: usize = faces.iter().map(Vec::len).sum();
     let counts = [points.len(), faces.len(), corners].map(|n| u32::try_from(n).map_err(|_| too_big()));
+    let marked = !seams.is_empty() || !uvs.is_empty();
     let mut out = Vec::with_capacity(20 + points.len() * 12 + faces.len() * 4 + corners * 4);
     out.extend_from_slice(POLYGONS_MAGIC);
-    out.extend_from_slice(&POLYGONS_VERSION.to_le_bytes());
+    out.extend_from_slice(&(if marked { POLYGONS_VERSION } else { 1 }).to_le_bytes());
     for n in counts {
         out.extend_from_slice(&n?.to_le_bytes());
     }
@@ -395,6 +401,14 @@ fn encode_polygons(mesh: &EditMesh) -> Result<Vec<u8>, String> {
         out.extend_from_slice(&u32::try_from(f.len()).map_err(|_| too_big())?.to_le_bytes());
     }
     out.extend(faces.iter().flatten().flat_map(|i| i.to_le_bytes()));
+    if marked {
+        out.extend_from_slice(&u32::try_from(seams.len()).map_err(|_| too_big())?.to_le_bytes());
+        out.extend(seams.iter().flatten().flat_map(|i| i.to_le_bytes()));
+        out.extend_from_slice(&u32::from(!uvs.is_empty()).to_le_bytes());
+        for uv in uvs.iter().flatten() {
+            out.extend(uv.map_or([f32::NAN; 2], |uv| uv.to_array()).iter().flat_map(|f| f.to_le_bytes()));
+        }
+    }
     Ok(out)
 }
 
@@ -406,8 +420,9 @@ fn decode_polygons(bytes: &[u8]) -> Result<EditMesh, String> {
     if &head[..4] != POLYGONS_MAGIC {
         return Err("they aren't Loki 3D polygons".to_owned());
     }
-    if word(4) != POLYGONS_VERSION {
-        return Err(format!("their layout, version {}, is newer than this Loki 3D reads", word(4)));
+    let version = word(4);
+    if version == 0 || version > POLYGONS_VERSION {
+        return Err(format!("their layout, version {version}, is newer than this Loki 3D reads"));
     }
     let (points, faces, corners) = (word(8) as usize, word(12) as usize, word(16) as usize);
     let need = points
@@ -415,11 +430,12 @@ fn decode_polygons(bytes: &[u8]) -> Result<EditMesh, String> {
         .and_then(|p| faces.checked_mul(4).and_then(|f| p.checked_add(f)))
         .and_then(|n| corners.checked_mul(4).and_then(|c| n.checked_add(c)))
         .ok_or("their counts are too big")?;
-    if rest.len() != need {
+    if rest.len() < need || (version == 1 && rest.len() != need) {
         return Err("their counts don't match their size".to_owned());
     }
     let (point_bytes, rest) = rest.split_at(points * 12);
-    let (size_bytes, corner_bytes) = rest.split_at(faces * 4);
+    let (size_bytes, rest) = rest.split_at(faces * 4);
+    let (corner_bytes, marks) = rest.split_at(corners * 4);
     let floats: Vec<f32> = point_bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     let positions: Vec<Vec3> = floats.as_chunks::<3>().0.iter().map(|c| Vec3::from_array(*c)).collect();
     let sizes: Vec<usize> = size_bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b) as usize).collect();
@@ -429,9 +445,34 @@ fn decode_polygons(bytes: &[u8]) -> Result<EditMesh, String> {
     let all: Vec<u32> = corner_bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
     let mut at = 0;
     let mut polygons = Vec::with_capacity(faces);
-    for n in sizes {
+    for n in &sizes {
         polygons.push(all.get(at..at + n).ok_or("their faces don't add up to their corners")?.to_vec());
         at += n;
     }
-    EditMesh::from_polygons(&positions, &polygons)
+    let mut data = PolygonData { points: positions, faces: polygons, seams: Vec::new(), uvs: Vec::new() };
+    if version >= 2 {
+        let words: Vec<u32> = marks.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        let seams = words.first().copied().unwrap_or(0) as usize;
+        let pairs = words
+            .get(1..seams.checked_mul(2).and_then(|n| n.checked_add(1)).ok_or("their counts are too big")?)
+            .ok_or("their seams run past their end")?;
+        data.seams = pairs.as_chunks::<2>().0.to_vec();
+        let after = 1 + seams * 2;
+        let places = match words.get(after) {
+            Some(0) => 0,
+            Some(1) => corners,
+            _ => return Err("their texture places aren't marked".to_owned()),
+        };
+        if marks.len() != (after + 1 + places * 2) * 4 {
+            return Err("their counts don't match their size".to_owned());
+        }
+        if places > 0 {
+            let floats: Vec<f32> = words.iter().skip(after + 1).map(|w| f32::from_bits(*w)).collect();
+            let mut uvs = floats.as_chunks::<2>().0.iter().map(|[u, v]| Some(Vec2::new(*u, *v)).filter(|uv| uv.is_finite()));
+            data.uvs = sizes.iter().map(|n| uvs.by_ref().take(*n).collect()).collect();
+        }
+    } else if !marks.is_empty() {
+        return Err("their counts don't match their size".to_owned());
+    }
+    EditMesh::from_polygon_data(&data)
 }

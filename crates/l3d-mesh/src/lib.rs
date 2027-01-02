@@ -15,7 +15,7 @@ use glam::Vec3;
 mod edit;
 mod select;
 pub mod shapes;
-pub use edit::{EdgeId, EditMesh, FaceId, VertId};
+pub use edit::{EdgeId, EditMesh, FaceId, PolygonData, VertId};
 pub use select::{Covered, Element, ElementKind};
 
 /// The finest icosphere [`TriMesh::icosphere`] builds: 20 × 4⁸ = 1,310,720 triangles, past the plan's 1M test.

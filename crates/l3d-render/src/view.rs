@@ -19,6 +19,8 @@ const SELECTED_TINT: f32 = 0.6;
 /// Edit mode's edges, in points wide, and as wide when selected, so a selected edge stands out by more than its colour.
 const EDGE_WIDTH: f32 = 1.0;
 const SELECTED_EDGE_WIDTH: f32 = 3.0;
+/// Seams are wider than plain edges, so they show by shape as well as by colour.
+const SEAM_EDGE_WIDTH: f32 = 2.0;
 /// Edit mode's vertices and face centres, in points across, and as big when selected.
 const POINT_SIZE: f32 = 5.0;
 const SELECTED_POINT_SIZE: f32 = 9.0;
@@ -662,9 +664,9 @@ fn linear(c: Rgb) -> [f32; 3] {
     })
 }
 
-/// Edit mode's marks on the edited mesh, in the world: the selected faces tinted, every edge, and the vertices or
-/// face centres the pointer picks, each selected one larger and in the selection colour, drawn after the others so
-/// it shows over them.
+/// Edit mode's marks on the edited mesh, in the world: the selected faces tinted, every edge (seams wider and in their
+/// own colour), and the vertices or face centres the pointer picks, each selected one larger and in the selection
+/// colour, drawn after the others so it shows over them.
 fn edit_marks(edit: &EditOverlay, style: &Style, shading: Shading, scale: f32) -> Vec<MarkVertex> {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     let mesh = &edit.mesh;
@@ -684,16 +686,23 @@ fn edit_marks(edit: &EditOverlay, style: &Style, shading: Shading, scale: f32) -
             out.push(MarkVertex { position: p, other: p, offset: [0.0, 0.0], color: tint });
         }
     }
-    let mut edges: Vec<(bool, [f32; 3], [f32; 3])> = mesh
+    let seam = rgba(style.seam, 1.0);
+    // Plain edges first, then seams, then selected edges, so each shows over the ones before.
+    let mut edges: Vec<(u8, [f32; 3], [f32; 3])> = mesh
         .edges()
         .filter_map(|e| {
             let [a, b] = mesh.edge_verts(e)?;
-            Some((covered.edges.contains(&e), world(mesh.position(a)?), world(mesh.position(b)?)))
+            let rank = if covered.edges.contains(&e) { 2 } else { u8::from(mesh.is_seam(e)) };
+            Some((rank, world(mesh.position(a)?), world(mesh.position(b)?)))
         })
         .collect();
-    edges.sort_by_key(|(on, _, _)| *on);
-    for (on, a, b) in edges {
-        let (width, color) = if on { (SELECTED_EDGE_WIDTH, picked) } else { (EDGE_WIDTH, plain) };
+    edges.sort_by_key(|(rank, _, _)| *rank);
+    for (rank, a, b) in edges {
+        let (width, color) = match rank {
+            2 => (SELECTED_EDGE_WIDTH, picked),
+            1 => (SEAM_EDGE_WIDTH, seam),
+            _ => (EDGE_WIDTH, plain),
+        };
         let h = width * scale / 2.0;
         let corner = |position, other, across: f32| MarkVertex { position, other, offset: [across, 0.0], color };
         // The far end's sides are mirrored, since across is measured from the other end.
