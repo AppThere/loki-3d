@@ -840,3 +840,57 @@ fn a_mesh_of_triangles_keeps_its_polygons_once_changed_and_undo_takes_it_back() 
     assert!(faces(&mut s).is_null());
     assert!(corners(&mut s).iter().all(|c| c.length() < 1.0 + 1e-3), "and Edit mode shows the mesh as it was again");
 }
+
+#[test]
+fn extruding_a_face_pulls_out_a_new_one_that_stays_selected_and_undoes_in_one_step() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    s.execute("object.scale", &json!({"by": 2})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    assert!(s.execute("mesh.extrude", &json!({})).is_err(), "nothing is selected");
+    s.execute("mesh.selectVertices", &json!({})).unwrap();
+    let verts = s.call("mesh.elements", &json!({})).unwrap();
+    let one = verts["elements"][0]["id"].clone();
+    s.execute("mesh.select", &json!({"ids": [one]})).unwrap();
+    assert!(s.execute("mesh.extrude", &json!({})).is_err(), "a vertex alone covers no face");
+
+    s.execute("mesh.selectFaces", &json!({})).unwrap();
+    let faces = s.call("mesh.elements", &json!({})).unwrap();
+    let top = faces["elements"].as_array().unwrap().iter().find(|f| f["position"][1].as_f64() > Some(0.5)).unwrap()["id"].clone();
+    s.execute("mesh.select", &json!({"ids": [top]})).unwrap();
+    let before = edit(&mut s);
+    s.execute("mesh.extrude", &json!({"distance": 1})).unwrap();
+    let after = edit(&mut s);
+    assert!(after["faces"].as_u64() > before["faces"].as_u64(), "the sides are new faces");
+    assert_eq!(after["selected"].as_array().map(Vec::len), Some(1));
+    assert_ne!(after["selected"][0], top, "the new face is selected in place of the old");
+    assert!(corners(&mut s).iter().all(|c| (c.y - 1.5).abs() < 1e-4), "a metre out in the world is half a unit in the doubled object");
+
+    // Without a distance, the face comes out as far as its edges are long, here the cube's side.
+    s.execute("mesh.extrude", &json!({})).unwrap();
+    assert!(corners(&mut s).iter().all(|c| (c.y - 3.5).abs() < 1e-4));
+
+    let history = s.call("session.history", &json!({})).unwrap();
+    let labels: Vec<&str> = history["undo"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(labels[labels.len() - 2..], ["Extrude", "Extrude"]);
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(edit(&mut s)["faces"], before["faces"], "undo takes both extrusions back");
+    assert_eq!(s.mode(), Mode::Edit);
+}
+
+#[test]
+fn extruding_with_vertices_picked_selects_the_new_vertices() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    s.execute("mesh.selectFaces", &json!({})).unwrap();
+    let faces = s.call("mesh.elements", &json!({})).unwrap();
+    let top = faces["elements"].as_array().unwrap().iter().find(|f| f["position"][1].as_f64() > Some(0.5)).unwrap()["id"].clone();
+    s.execute("mesh.select", &json!({"ids": [top]})).unwrap();
+    s.execute("mesh.selectVertices", &json!({})).unwrap();
+    s.execute("mesh.extrude", &json!({"distance": 0.5})).unwrap();
+    let picked = corners(&mut s);
+    assert_eq!(picked.len(), 4, "the four corners of the new face");
+    assert!(picked.iter().all(|c| c.y > 1.4), "and they are the moved ones");
+}

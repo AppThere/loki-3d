@@ -299,6 +299,13 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                             Text(tr(label))
                         }
                     }
+                    // Pulls the selected faces out into new ones, which stay selected for the handles to drag further.
+                    TextButton(
+                        onClick = { run("mesh.extrude", done = tr("Extruded the selected faces.")) },
+                        enabled = client != null && "mesh.extrude" !in state.disabled,
+                    ) {
+                        Text(tr("Extrude"))
+                    }
                 }
                 for ((name, label, icon) in TOOLS) {
                     IconToggleButton(

@@ -47,7 +47,8 @@
 //! `mesh.selectVertices`, `mesh.selectEdges` and `mesh.selectFaces` choose, and Shift-clicking adds to that selection
 //! the same way. `object.selectAll` and `object.selectNone` then act on the elements. With the move, turn or scale tool
 //! the handles sit in the middle of the selected elements and drag them, and `mesh.move`, `mesh.rotate` and
-//! `mesh.scale` do the same by numbers. A mesh changed in Edit mode keeps its polygons from then on, and one read
+//! `mesh.scale` do the same by numbers. `mesh.extrude` pulls the selected faces out into new ones joined to the
+//! rest by new side faces, and selects them. A mesh changed in Edit mode keeps its polygons from then on, and one read
 //! from a file is written from them in place of the file's own copy.
 //!
 //! Every command that changes the document is one undo step, and a command that fails changes nothing. Selecting is
