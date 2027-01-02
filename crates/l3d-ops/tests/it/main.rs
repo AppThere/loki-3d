@@ -2,7 +2,7 @@
 
 use glam::{Mat4, Vec3};
 use l3d_mesh::{EdgeId, EditMesh, Element, FaceId, shapes};
-use l3d_ops::{MAX_LOOP_CUTS, bevel_edges, extrude_faces, inset_faces, loop_cut};
+use l3d_ops::{MAX_LOOP_CUTS, bevel_edges, extrude_faces, inset_faces, knife, loop_cut};
 
 /// The face whose centre lies furthest along `way`.
 fn face_towards(mesh: &EditMesh, way: Vec3) -> Option<FaceId> {
@@ -283,4 +283,56 @@ fn a_bevel_needs_edges_between_two_faces_and_a_width_that_fits() {
     let border = plane.edges().next().unwrap();
     assert!(bevel_edges(&mut plane, &[border], 0.1).is_err(), "a border edge has one face");
     assert!(bevel_edges(&mut plane, &[], 0.1).is_err());
+}
+
+#[test]
+fn a_knife_through_a_whole_cube_cuts_a_ring_and_the_solid_stays_closed() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let faces: Vec<FaceId> = mesh.faces().collect();
+    let out = knife(&mut mesh, &faces, Vec3::new(0.3, 0.0, 0.0), Vec3::X, &|_| true).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!((out.edges.len(), out.verts.len()), (4, 4), "the four faces the plane crosses are split");
+    assert_eq!(mesh.face_count(), 10);
+    assert!(out.verts.iter().all(|v| mesh.position(*v).is_some_and(|p| (p.x - 0.3).abs() < 1e-5)), "the new vertices lie on the plane");
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "the solid stays closed");
+    assert!(faces_point_out(&mesh));
+}
+
+#[test]
+fn a_knife_on_one_face_leaves_its_neighbours_joined_to_the_new_vertices() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let front = face_towards(&mesh, Vec3::Z).unwrap();
+    let out = knife(&mut mesh, &[front], Vec3::ZERO, Vec3::X, &|_| true).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.edges.len(), 1);
+    assert_eq!(mesh.face_count(), 7, "only the front face is split");
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "the faces above and below gained the cut's ends, so nothing is open");
+    assert_eq!(mesh.faces().filter(|f| mesh.face_len(*f) == Some(5)).count(), 2, "the top and bottom faces each gained a corner");
+    let [a, b] = mesh.edge_verts(out.edges[0]).unwrap().map(|v| mesh.position(v).unwrap());
+    assert!((a - b).normalize().dot(Vec3::Y).abs() > 0.99, "the cut runs straight up the front");
+}
+
+#[test]
+fn a_knife_cuts_only_where_the_line_reaches() {
+    let mut mesh = shapes::grid(2.0, 4, 4).unwrap();
+    let faces: Vec<FaceId> = mesh.faces().collect();
+    let before = mesh.face_count();
+    let out = knife(&mut mesh, &faces, Vec3::new(0.1, 0.0, 0.0), Vec3::X, &|p| p.z < 0.25).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.edges.len(), 2, "two of the four squares in the plane's row lie where the line reaches");
+    assert_eq!(mesh.face_count(), before + 2);
+    assert!(out.verts.iter().all(|v| mesh.position(*v).is_some_and(|p| p.z < 0.25)));
+    assert!(mesh.faces().all(|f| mesh.face_normal(f).is_some_and(|n| n.y > 0.99)), "the grid stays flat and facing up");
+}
+
+#[test]
+fn a_knife_needs_a_line_that_crosses_a_face() {
+    let cube = shapes::cube(2.0).unwrap();
+    let faces: Vec<FaceId> = cube.faces().collect();
+    let mut copy = cube.clone();
+    assert!(knife(&mut copy, &faces, Vec3::ZERO, Vec3::ZERO, &|_| true).is_err(), "a line with no length");
+    assert!(knife(&mut copy, &[], Vec3::ZERO, Vec3::X, &|_| true).is_err(), "no faces");
+    assert!(knife(&mut copy, &faces, Vec3::new(5.0, 0.0, 0.0), Vec3::X, &|_| true).is_err(), "a plane beside the cube");
+    assert!(knife(&mut copy, &faces, Vec3::ZERO, Vec3::X, &|_| false).is_err(), "a line that reaches nothing");
+    assert_eq!((copy.face_count(), copy.vert_count()), (cube.face_count(), cube.vert_count()), "a refusal changes nothing");
 }

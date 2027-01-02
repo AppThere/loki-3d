@@ -810,6 +810,16 @@ fn overlay_triangles(overlay: &Overlay<'_>, style: &Style) -> Vec<OverlayVertex>
             quad(at, at + lean * 12.0 * scale, 0.6 * scale, 0.6 * scale, mark);
         }
     }
+    // The knife line, with a square at each end so it reads by shape against the mesh as well as by colour.
+    if let Some([from, to]) = overlay.knife {
+        let cut = rgba(style.selected, 1.0);
+        quad(from, to, 1.5 * scale, 1.5 * scale, cut);
+        let h = 4.0 * scale;
+        for at in [from, to] {
+            let left = at - glam::Vec2::new(h, 0.0);
+            quad(left, at + glam::Vec2::new(h, 0.0), h, h, cut);
+        }
+    }
     out
 }
 
@@ -855,7 +865,7 @@ fn gizmo_triangles(gizmo: &Gizmo, screen: &Screen<'_>, style: &Style) -> Vec<Ove
                 tri([corners[0], corners[1], corners[2]], color);
                 tri([corners[2], corners[1], corners[3]], color);
             }
-            Tool::Select | Tool::Rotate => {}
+            Tool::Select | Tool::Rotate | Tool::Knife => {}
         }
     }
     out

@@ -209,6 +209,16 @@ pub(crate) enum ViewAction {
     PickElement(ElementPick),
     /// A finished handle drag, to make to the selection.
     Edit(Edit),
+    /// A finished knife line in Edit mode, from where it started to where it ended, to cut the mesh along.
+    Knife([Vec2; 2]),
+}
+
+/// A knife line being drawn: which pointer draws it, where it started and where the pointer is now.
+#[derive(Clone, Copy, Debug)]
+struct KnifeLine {
+    pointer: u32,
+    from: Vec2,
+    to: Vec2,
 }
 
 /// A drag on one of the handles, under way.
@@ -254,6 +264,8 @@ pub struct ViewState {
     pub(crate) shading: Shading,
     /// A handle drag under way.
     handle: Option<HandleDrag>,
+    /// A knife line being drawn.
+    knife: Option<KnifeLine>,
     /// A finished handle drag the session hasn't made yet, still shown so the selection doesn't jump back meanwhile.
     held: Option<Edit>,
     /// Clicks and handle drags not yet taken by the session.
@@ -285,6 +297,7 @@ impl ViewState {
             tool: Tool::Select,
             shading: Shading::Solid,
             handle: None,
+            knife: None,
             held: None,
             actions: Vec::new(),
             pen: PenReading::default(),
@@ -325,6 +338,7 @@ impl ViewState {
     pub(crate) fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.handle = None;
+        self.knife = None;
         self.dirty = true;
     }
 
@@ -396,6 +410,11 @@ impl ViewState {
         }
         let id = self.pick_at(x, y);
         self.keep(ViewAction::Pick(Pick { id, extend }));
+    }
+
+    /// The camera the view looks through and its size in pixels.
+    pub(crate) fn lens(&self) -> (OrbitCamera, u32, u32) {
+        (self.camera, self.width, self.height)
     }
 
     fn screen(&self) -> Screen<'_> {
@@ -481,7 +500,7 @@ impl ViewState {
             Some(r) => r,
             None => self.renderer.insert(ViewRenderer::new(Gpu::shared().map_err(|e| format!("the 3D view can't draw: {e}"))?)),
         };
-        let overlay = Overlay { strokes: &self.strokes, scale: self.scale, gizmo };
+        let overlay = Overlay { strokes: &self.strokes, scale: self.scale, gizmo, knife: self.knife.map(|k| [k.from, k.to]) };
         let (width, height, shading) = (self.width, self.height, self.shading);
         renderer.render(&Frame { width, height, scene: &scene, camera: &self.camera, style: &self.style, shading, overlay: &overlay })
     }
@@ -501,7 +520,7 @@ impl ViewState {
             Some(r) => r,
             None => self.renderer.insert(ViewRenderer::new(Gpu::shared().map_err(|e| format!("the 3D view can't draw: {e}"))?)),
         };
-        let overlay = Overlay { strokes: &self.strokes, scale: self.scale, gizmo };
+        let overlay = Overlay { strokes: &self.strokes, scale: self.scale, gizmo, knife: self.knife.map(|k| [k.from, k.to]) };
         let (width, height, shading) = (self.width, self.height, self.shading);
         let frame = Frame { width, height, scene: &scene, camera: &self.camera, style: &self.style, shading, overlay: &overlay };
         match renderer.present(surface, &frame) {
@@ -723,6 +742,16 @@ impl ViewState {
         match s.phase {
             Phase::Down => {
                 let mut pointer = Pointer::down(s.device, s, buttons);
+                // In Edit mode the knife draws with the primary button alone; Shift, Ctrl and the others move the view.
+                let plain = buttons == input::PRIMARY && s.flags & (input::CTRL | input::SHIFT) == 0;
+                if plain && self.tool == Tool::Knife && self.scene.edit.is_some() {
+                    let at = Vec2::new(s.x, s.y);
+                    self.knife = Some(KnifeLine { pointer: s.pointer, from: at, to: at });
+                    pointer.moved = true;
+                    self.pointers.insert(s.pointer, pointer);
+                    self.dirty = true;
+                    return;
+                }
                 // Only the primary button, with no Ctrl, takes a handle; the others always move the view.
                 if buttons == input::PRIMARY && s.flags & input::CTRL == 0 && self.begin_handle(s) {
                     pointer.moved = true;
@@ -731,6 +760,11 @@ impl ViewState {
             }
             Phase::Move => {
                 let scale = self.scale;
+                if let Some(line) = self.knife.as_mut().filter(|k| k.pointer == s.pointer) {
+                    line.to = Vec2::new(s.x, s.y);
+                    self.dirty = true;
+                    return;
+                }
                 if self.follow_handle(s) {
                     if let Some(p) = self.pointers.get_mut(&s.pointer) {
                         p.track(s.x, s.y, scale);
@@ -755,6 +789,17 @@ impl ViewState {
                 self.dirty = true;
             }
             Phase::Up => {
+                if let Some(line) = self.knife.filter(|k| k.pointer == s.pointer) {
+                    self.knife = None;
+                    self.pointers.remove(&s.pointer);
+                    let to = Vec2::new(s.x, s.y);
+                    // A tap or a tiny wobble draws no line, so it cuts nothing.
+                    if line.from.distance(to) > CLICK_SLOP * self.scale {
+                        self.keep(ViewAction::Knife([line.from, to]));
+                    }
+                    self.dirty = true;
+                    return;
+                }
                 if self.end_handle(s) {
                     self.pointers.remove(&s.pointer);
                     return;
@@ -767,6 +812,10 @@ impl ViewState {
                 }
             }
             Phase::Cancel => {
+                if self.knife.is_some_and(|k| k.pointer == s.pointer) {
+                    self.knife = None;
+                    self.dirty = true;
+                }
                 self.cancel_handle(Some(s.pointer));
                 self.pointers.remove(&s.pointer);
             }

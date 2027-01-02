@@ -50,7 +50,9 @@
 //! `mesh.scale` do the same by numbers. `mesh.extrude` pulls the selected faces out into new ones joined to the
 //! rest by new side faces, and selects them; `mesh.inset` shrinks them inside a rim of new faces, and selects the
 //! smaller faces; `mesh.loopCut` cuts the ring of four-sided faces across one selected edge into even strips, and
-//! selects the new ring; `mesh.bevel` cuts off the selected edges with a new face each, and selects those. A mesh
+//! selects the new ring; `mesh.bevel` cuts off the selected edges with a new face each, and selects those;
+//! `mesh.knife` cuts faces along a straight line across the view, which the knife tool draws with a drag, and selects
+//! the new edges. A mesh
 //! changed in Edit mode keeps its polygons from then on, and one read from a file is written
 //! from them in place of the file's own copy.
 //!
@@ -515,6 +517,14 @@ impl Session {
                     let id = format!("{}.{id}", if self.mode == Mode::Edit { "mesh" } else { "object" });
                     let id = id.as_str();
                     if let Err(e) = self.execute(id, &json!({"by": by})) {
+                        view.with(|v| v.note_error(e));
+                    }
+                }
+                ViewAction::Knife([from, to]) => {
+                    // A line drawn just before Edit mode ended cuts nothing.
+                    if self.mode == Mode::Edit
+                        && let Err(e) = self.execute("mesh.knife", &json!({"from": [from.x, from.y], "to": [to.x, to.y]}))
+                    {
                         view.with(|v| v.note_error(e));
                     }
                 }

@@ -553,6 +553,42 @@ mod views {
         s.call("viewport.detach", &json!({"viewport": view})).unwrap();
         assert!(viewport::present(view).is_err(), "a closed view can't present");
     }
+
+    #[test]
+    fn with_the_knife_a_pen_stroke_in_edit_mode_cuts_the_mesh_in_one_undo_step() {
+        let mut s = Session::new();
+        s.execute("object.addCube", &json!({})).unwrap();
+        let view = attach(&mut s);
+        s.execute("view.frameAll", &json!({})).unwrap();
+        s.execute("view.tool", &json!({"tool": "knife"})).unwrap();
+        let stroke = [
+            at(Device::Pen, Phase::Down, 100.0, 2.0, 0, 0),
+            at(Device::Pen, Phase::Move, 100.0, 50.0, 0, 16),
+            at(Device::Pen, Phase::Up, 100.0, 98.0, 0, 32),
+        ];
+        let before = camera(&mut s, view);
+        send(view, &stroke);
+        assert_ne!(camera(&mut s, view), before, "outside Edit mode the knife draws nothing and the pen turns the view");
+
+        s.execute("view.frameAll", &json!({})).unwrap();
+        s.execute("mode.edit", &json!({})).unwrap();
+        s.execute("mesh.selectEdges", &json!({})).unwrap();
+        let faces = edit(&mut s)["faces"].clone();
+        let steps = undo_labels(&mut s).len();
+        let before = camera(&mut s, view);
+        send(view, &stroke);
+        let after = edit(&mut s);
+        assert!(after["faces"].as_u64() > faces.as_u64(), "the stroke split the faces it crossed: {after}");
+        assert_eq!(camera(&mut s, view), before, "drawing the line leaves the view where it was");
+        let labels = undo_labels(&mut s);
+        assert_eq!((labels.len(), labels.last().map(String::as_str)), (steps + 1, Some("Knife")));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(edit(&mut s)["faces"], faces);
+
+        let tap = [at(Device::Pen, Phase::Down, 100.0, 50.0, 0, 0), at(Device::Pen, Phase::Up, 101.0, 50.0, 0, 16)];
+        send(view, &tap);
+        assert_eq!(edit(&mut s)["faces"], faces, "a tap draws no line");
+    }
 }
 
 #[test]
@@ -971,6 +1007,29 @@ fn a_bevelled_edge_selects_its_new_face_and_a_width_too_wide_changes_nothing() {
     let after = edit(&mut s);
     assert!(after["faces"].as_u64() > before["faces"].as_u64(), "the edge became a face");
     assert!(after["selected"].as_array().is_some_and(|ids| ids.len() == 4), "the new face's four edges are selected");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(edit(&mut s)["faces"], before["faces"]);
+}
+
+#[test]
+fn a_knife_line_across_the_view_cuts_the_faces_it_crosses_in_one_undo_step() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    assert!(s.execute("mesh.knife", &json!({"from": [100, 0], "to": [100, 100]})).is_err(), "no view is open");
+    s.call("viewport.attach", &json!({"width": 200, "height": 100, "scale": 2.0})).unwrap();
+    s.execute("view.frameAll", &json!({})).unwrap();
+    s.execute("mesh.selectEdges", &json!({})).unwrap();
+    let before = edit(&mut s);
+    assert!(s.execute("mesh.knife", &json!({"from": [100, 50], "to": [100.5, 50]})).is_err(), "a line too short to cut along");
+    assert!(s.execute("mesh.knife", &json!({"from": [2, 0], "to": [2, 100]})).is_err(), "a line beside the cube");
+    assert!(s.execute("mesh.knife", &json!({"from": [100, 0]})).is_err());
+    assert_eq!(edit(&mut s)["faces"], before["faces"], "a refused cut changes nothing");
+
+    s.execute("mesh.knife", &json!({"from": [100, 0], "to": [100, 100]})).unwrap();
+    let out = edit(&mut s);
+    assert!(out["faces"].as_u64() > before["faces"].as_u64(), "the faces the line crosses are split: {out}");
+    assert!(out["selected"].as_array().is_some_and(|ids| !ids.is_empty()), "the new edges are selected");
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(edit(&mut s)["faces"], before["faces"]);
 }

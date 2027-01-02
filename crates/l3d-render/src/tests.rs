@@ -81,7 +81,7 @@ fn a_sphere_is_drawn_over_the_background() {
     if let Some((c, r)) = scene.bounds() {
         camera.frame(c, r, 1.0);
     }
-    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
+    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None, knife: None };
     let image = draw(&mut renderer, 64, 64, &scene, &camera, &style, &overlay).expect("render");
     assert_eq!(image.rgba.len(), 64 * 64 * 4);
     let corner = pixel(&image, 0, 0);
@@ -100,10 +100,11 @@ fn a_pen_stroke_is_wider_where_pressed_harder() {
     let camera = OrbitCamera::default();
     let line = |y: f32, pressure: f32| (8..=56).map(|x| StrokePoint { x: x as f32, y, pressure, tilt: None }).collect::<Vec<_>>();
     let strokes = vec![line(16.0, 0.1), line(48.0, 1.0)];
-    let overlay = Overlay { strokes: &strokes, scale: 1.0, gizmo: None };
+    let overlay = Overlay { strokes: &strokes, scale: 1.0, gizmo: None, knife: None };
     let image = draw(&mut renderer, 64, 64, &RenderScene::default(), &camera, &style, &overlay).expect("render");
     let background =
-        draw(&mut renderer, 64, 64, &RenderScene::default(), &camera, &style, &Overlay { strokes: &[], scale: 1.0, gizmo: None }).expect("render");
+        draw(&mut renderer, 64, 64, &RenderScene::default(), &camera, &style, &Overlay { strokes: &[], scale: 1.0, gizmo: None, knife: None })
+            .expect("render");
     let covered = |y0: u32, y1: u32| (y0..y1).filter(|&y| distance(pixel(&image, 32, y), pixel(&background, 32, y)) > 20).count();
     let light = covered(4, 30);
     let heavy = covered(34, 62);
@@ -115,7 +116,7 @@ fn a_pen_stroke_is_wider_where_pressed_harder() {
 fn a_view_too_big_for_the_gpu_is_refused() {
     let Some(gpu) = gpu() else { return };
     let mut renderer = ViewRenderer::new(gpu);
-    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
+    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None, knife: None };
     let result = draw(&mut renderer, 0, 10, &RenderScene::default(), &OrbitCamera::default(), &Style::default(), &overlay);
     assert!(result.is_err());
 }
@@ -166,7 +167,7 @@ fn a_selected_mesh_is_drawn_in_another_colour() {
     let style = Style::default();
     let (camera, _, _) = looking_down_z();
     let mut scene = sphere_scene();
-    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
+    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None, knife: None };
     let plain = draw(&mut renderer, 64, 64, &scene, &camera, &style, &overlay).expect("render");
     scene.meshes[0].selected = true;
     let picked = draw(&mut renderer, 64, 64, &scene, &camera, &style, &overlay).expect("render");
@@ -264,7 +265,7 @@ fn sphere_disc(image: &Image) -> Vec<[u8; 4]> {
 
 fn shaded(renderer: &mut ViewRenderer, scene: &RenderScene, shading: Shading) -> Image {
     let (camera, _, _) = looking_down_z();
-    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
+    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None, knife: None };
     renderer.render(&Frame { width: 200, height: 100, scene, camera: &camera, style: &Style::default(), shading, overlay: &overlay }).expect("render")
 }
 
@@ -376,7 +377,7 @@ fn edit_mode_draws_a_selected_element_bigger_and_in_the_selection_colour() {
     let mut renderer = ViewRenderer::new(gpu);
     let (camera, _, _) = looking_down_z();
     let style = Style::default();
-    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
+    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None, knife: None };
     let plain = edited_cube(ElementKind::Vertex, Vec::new());
     let corner = plain.edit.as_ref().and_then(|e| e.mesh.verts().find(|v| e.mesh.position(*v) == Some(Vec3::ONE))).expect("corner");
     let chosen = edited_cube(ElementKind::Vertex, vec![Element::Vertex(corner)]);

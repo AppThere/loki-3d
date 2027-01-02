@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use l3d_mesh::{EditMesh, Element, ElementKind, TriMesh};
 
 mod camera;
@@ -31,6 +31,7 @@ mod view;
 pub use camera::OrbitCamera;
 pub use gizmo::{Edit, Gizmo, Handle, Screen, Tool};
 pub use gpu::Gpu;
+pub use pick::{Ray, screen_projection};
 pub use surface::ViewSurface;
 pub use view::{Frame, ViewRenderer};
 pub use wgpu;
@@ -238,6 +239,8 @@ pub struct Overlay<'a> {
     pub scale: f32,
     /// The handles on the selection, drawn over everything so they can always be taken.
     pub gizmo: Option<Gizmo>,
+    /// The knife line being drawn, from where the drag started to where it is now, in pixels from the top left.
+    pub knife: Option<[Vec2; 2]>,
 }
 
 /// A rendered frame: opaque RGBA8, `width * height * 4` bytes, rows top to bottom.

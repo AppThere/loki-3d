@@ -11,15 +11,17 @@ use crate::{OrbitCamera, RenderScene};
 
 /// A ray through the world: points `origin + t * direction` for `t` from 0 up, `direction` one unit long.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Ray {
-    pub(crate) origin: Vec3,
-    pub(crate) direction: Vec3,
+pub struct Ray {
+    /// Where the ray starts.
+    pub origin: Vec3,
+    /// Which way it runs.
+    pub direction: Vec3,
 }
 
 impl Ray {
     /// The ray from the camera through pixel `x`, `y` of a view `width` by `height` pixels (from its top left
     /// corner), starting on the camera's near plane. `None` for a view with no area.
-    pub(crate) fn through(camera: &OrbitCamera, width: u32, height: u32, x: f32, y: f32) -> Option<Self> {
+    pub fn through(camera: &OrbitCamera, width: u32, height: u32, x: f32, y: f32) -> Option<Self> {
         if width == 0 || height == 0 {
             return None;
         }
@@ -221,7 +223,7 @@ fn hit_triangle(origin: Vec3, direction: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Opt
 }
 
 /// World space to the view's pixels, from its top left corner; `None` for a point behind the camera.
-pub(crate) fn screen_projection(camera: &OrbitCamera, width: u32, height: u32) -> impl Fn(Vec3) -> Option<Vec2> {
+pub fn screen_projection(camera: &OrbitCamera, width: u32, height: u32) -> impl Fn(Vec3) -> Option<Vec2> {
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let view_projection = camera.view_projection(w / h);
     move |p: Vec3| {

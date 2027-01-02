@@ -36,10 +36,12 @@ pub enum Tool {
     Move,
     Rotate,
     Scale,
+    /// In Edit mode, a drag draws a straight line to cut the faces along.
+    Knife,
 }
 
 impl Tool {
-    pub const ALL: [Self; 4] = [Self::Select, Self::Move, Self::Rotate, Self::Scale];
+    pub const ALL: [Self; 5] = [Self::Select, Self::Move, Self::Rotate, Self::Scale, Self::Knife];
 
     /// The tool's name in the command interface.
     pub fn name(self) -> &'static str {
@@ -48,6 +50,7 @@ impl Tool {
             Self::Move => "move",
             Self::Rotate => "rotate",
             Self::Scale => "scale",
+            Self::Knife => "knife",
         }
     }
 
@@ -150,9 +153,9 @@ pub struct Gizmo {
 
 impl Gizmo {
     /// The handles for `tool` on the object at `active`, as the engine's [`RenderScene::active`] gives it. `None` for
-    /// the select tool, which has none.
+    /// the select and knife tools, which have none.
     pub fn new(tool: Tool, active: Mat4) -> Option<Self> {
-        if tool == Tool::Select || !active.is_finite() {
+        if matches!(tool, Tool::Select | Tool::Knife) || !active.is_finite() {
             return None;
         }
         let world = [Vec3::X, Vec3::Y, Vec3::Z];
@@ -199,7 +202,7 @@ impl Gizmo {
         let mut out = Vec::new();
         for i in 0..3 {
             let points: Option<Vec<Vec2>> = match self.tool {
-                Tool::Select => None,
+                Tool::Select | Tool::Knife => None,
                 Tool::Move | Tool::Scale => [o, o + self.axes[i] * arm].into_iter().map(&to_screen).collect(),
                 Tool::Rotate => {
                     let (u, v) = self.ring_basis(i);

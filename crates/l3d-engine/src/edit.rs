@@ -9,9 +9,9 @@
 use std::sync::Arc;
 
 use l3d_core::{Id, ObjectKind};
-use l3d_core::{Mat4, Vec3};
+use l3d_core::{Mat4, Vec2, Vec3};
 use l3d_mesh::{EdgeId, EditMesh, Element, ElementKind, FaceId, TriMesh};
-use l3d_render::EditOverlay;
+use l3d_render::{EditOverlay, OrbitCamera, Ray, screen_projection};
 use serde_json::{Value, json};
 
 use crate::{Mode, Session};
@@ -323,6 +323,48 @@ impl Session {
         let out = l3d_ops::bevel_edges(&mut mesh, &edges, local)?;
         let faces: Vec<FaceId> = out.faces.iter().chain(&out.corners).copied().collect();
         Ok(self.keep_changed_faces(object, mesh, &faces))
+    }
+
+    /// Cuts the faces facing a view seen through `camera`, `width` by `height` pixels, along the straight line drawn
+    /// across it from pixel `from` to pixel `to`: only the selected faces when the selection covers any, otherwise
+    /// every face turned toward the view. The new edges become the selection.
+    pub(crate) fn knife(&mut self, camera: &OrbitCamera, width: u32, height: u32, from: Vec2, to: Vec2) -> Result<Value, String> {
+        let edit = self.editing()?;
+        let model = self.scene.world_matrix(edit.object).ok_or("this works in Edit mode")?;
+        let (a, b) = (Ray::through(camera, width, height, from.x, from.y), Ray::through(camera, width, height, to.x, to.y));
+        let (Some(a), Some(b)) = (a, b) else { return Err("the view has no area".to_owned()) };
+        let span = to - from;
+        if span.length() < 1.0 {
+            return Err("draw a line across the view to cut along".to_owned());
+        }
+        // Both rays lie in the cutting plane, which meets the view along the drawn line.
+        let normal = a.direction.cross(b.origin + b.direction - a.origin);
+        let inverse = model.inverse();
+        let (origin, normal) = (inverse.transform_point3(a.origin), model.transpose().transform_vector3(normal));
+        if !origin.is_finite() || !normal.is_finite() {
+            return Err(FLAT.to_owned());
+        }
+        let to_screen = screen_projection(camera, width, height);
+        // Whether a point of the mesh falls on the drawn line, not just on its continuation past either end.
+        let on_line = |p: Vec3| {
+            to_screen(model.transform_point3(p)).is_some_and(|s| {
+                let along = (s - from).dot(span) / span.length_squared();
+                (-1e-3..=1.0 + 1e-3).contains(&along)
+            })
+        };
+        let faces_view = |f: FaceId| {
+            let (Some(center), Some(n)) = (edit.mesh.face_center(f), edit.mesh.face_normal(f)) else { return false };
+            let (center, n) = (model.transform_point3(center), inverse.transpose().transform_vector3(n));
+            to_screen(center).and_then(|s| Ray::through(camera, width, height, s.x, s.y)).is_some_and(|ray| ray.direction.dot(n) < 0.0)
+        };
+        let covered = edit.mesh.cover(&edit.selected).faces;
+        let mut faces: Vec<FaceId> =
+            if covered.is_empty() { edit.mesh.faces().filter(|f| faces_view(*f)).collect() } else { covered.into_iter().collect() };
+        faces.sort_by_key(|f| Element::Face(*f).number());
+        let (object, mut mesh) = (edit.object, EditMesh::clone(&edit.mesh));
+        let out = l3d_ops::knife(&mut mesh, &faces, origin, normal, &on_line)?;
+        let cut: Vec<Element> = out.edges.iter().map(|e| Element::Edge(*e)).collect();
+        Ok(self.keep_changed(object, mesh, &cut))
     }
 
     /// Replaces object `id`'s polygons, and the triangles cut from them.
