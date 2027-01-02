@@ -613,6 +613,22 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "mesh.extrude",
+        label: "Extrude",
+        menu: "Mesh/Extrude",
+        shortcut: "",
+        params: "distance: number (metres out along the way the selected faces face in the world; negative goes in; default: as far as their edges are long on average)",
+        enabled: Session::can_extrude,
+        undo: Some("Extrude"),
+        run: |s, p| {
+            let distance = match p.get("distance") {
+                None => None,
+                Some(v) => Some(v.as_f64().filter(|n| n.is_finite()).ok_or("distance must be a number")? as f32),
+            };
+            s.extrude(distance)
+        },
+    },
+    CommandSpec {
         id: "object.move",
         label: "Move",
         menu: "Object/Transform/Move",

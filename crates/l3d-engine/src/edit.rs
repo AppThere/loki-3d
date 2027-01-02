@@ -8,9 +8,9 @@
 
 use std::sync::Arc;
 
-use l3d_core::Mat4;
 use l3d_core::{Id, ObjectKind};
-use l3d_mesh::{EditMesh, Element, ElementKind, TriMesh};
+use l3d_core::{Mat4, Vec3};
+use l3d_mesh::{EditMesh, Element, ElementKind, FaceId, TriMesh};
 use l3d_render::EditOverlay;
 use serde_json::{Value, json};
 
@@ -189,6 +189,61 @@ impl Session {
         let frame = overlay.frame().ok_or("select vertices, edges or faces first")?;
         let mesh = overlay.moved(world(frame))?;
         self.set_polygons(self.editing()?.object, mesh);
+        Ok(self.edit_json())
+    }
+
+    /// Why the selection can't be extruded now, if it can't: extrude works on the faces it covers.
+    pub(crate) fn can_extrude(&self) -> Result<(), String> {
+        let edit = self.editing()?;
+        if edit.mesh.cover(&edit.selected).faces.is_empty() {
+            Err("select faces to extrude; extruding edges and vertices isn't built yet".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Extrudes the faces the selection covers as one region and moves them `distance` metres out along the way the
+    /// region faces in the world, or as far as their edges are long on average when `distance` is `None`. What covers
+    /// the moved faces, of the kind the pointer picks, becomes the selection, so the handles pull them further.
+    pub(crate) fn extrude(&mut self, distance: Option<f32>) -> Result<Value, String> {
+        self.can_extrude()?;
+        let edit = self.editing()?;
+        let object = edit.object;
+        let model = self.scene.world_matrix(object).ok_or("this works in Edit mode")?;
+        let mut faces: Vec<FaceId> = edit.mesh.cover(&edit.selected).faces.into_iter().collect();
+        faces.sort_by_key(|f| Element::Face(*f).number());
+        let mut mesh = EditMesh::clone(&edit.mesh);
+        let out = l3d_ops::extrude_faces(&mut mesh, &faces)?;
+        let flat = "the object is flattened to nothing, so its mesh can't be changed in the view";
+        let inverse = model.inverse();
+        let way = inverse.transpose().transform_vector3(out.normal).try_normalize().ok_or(flat)?;
+        let distance = match distance {
+            Some(d) => d,
+            None => {
+                let lengths: Vec<f32> = out
+                    .faces
+                    .iter()
+                    .flat_map(|f| {
+                        let points: Vec<Vec3> =
+                            mesh.face_verts(*f).into_iter().filter_map(|v| mesh.position(v)).map(|p| model.transform_point3(p)).collect();
+                        points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| a.distance(*b)).collect::<Vec<_>>()
+                    })
+                    .collect();
+                lengths.iter().sum::<f32>() / lengths.len().max(1) as f32
+            }
+        };
+        let by = inverse.transform_vector3(way * distance);
+        if !by.is_finite() {
+            return Err(flat.to_owned());
+        }
+        let moved: Vec<Element> = out.faces.iter().map(|f| Element::Face(*f)).collect();
+        mesh.transform_selected(&moved, Mat4::from_translation(by))?;
+        let mut selected = mesh.cover(&moved).of(self.element_kind);
+        selected.sort_by_key(|e| e.number());
+        self.set_polygons(object, mesh);
+        if let Some(edit) = &mut self.edit {
+            edit.selected = selected;
+        }
         Ok(self.edit_json())
     }
 

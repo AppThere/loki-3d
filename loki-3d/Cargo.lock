@@ -484,6 +484,7 @@ dependencies = [
  "l3d-io",
  "l3d-mesh",
  "l3d-modifiers",
+ "l3d-ops",
  "l3d-render",
  "serde_json",
 ]
@@ -531,6 +532,14 @@ name = "l3d-opensubdiv"
 version = "0.1.0"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "l3d-ops"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "l3d-mesh",
 ]
 
 [[package]]

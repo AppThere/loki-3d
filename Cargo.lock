@@ -514,6 +514,7 @@ dependencies = [
  "l3d-io",
  "l3d-mesh",
  "l3d-modifiers",
+ "l3d-ops",
  "l3d-render",
  "serde_json",
 ]
@@ -562,6 +563,10 @@ dependencies = [
 [[package]]
 name = "l3d-ops"
 version = "0.1.0"
+dependencies = [
+ "glam",
+ "l3d-mesh",
+]
 
 [[package]]
 name = "l3d-paint"

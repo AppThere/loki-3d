@@ -16,6 +16,7 @@ repository = "https://github.com/AppThere/loki-3d"
 [workspace.dependencies]
 l3d-core = { path = "crates/l3d-core" }
 l3d-mesh = { path = "crates/l3d-mesh" }
+l3d-ops = { path = "crates/l3d-ops" }
 l3d-render = { path = "crates/l3d-render" }
 l3d-io = { path = "crates/l3d-io" }
 l3d-modifiers = { path = "crates/l3d-modifiers" }

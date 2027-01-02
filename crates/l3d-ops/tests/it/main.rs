@@ -1,0 +1,84 @@
+//! The edit tools, on meshes built from the starting shapes.
+
+use glam::{Mat4, Vec3};
+use l3d_mesh::{EditMesh, Element, FaceId, shapes};
+use l3d_ops::extrude_faces;
+
+/// The face whose centre lies furthest along `way`.
+fn face_towards(mesh: &EditMesh, way: Vec3) -> Option<FaceId> {
+    let mut faces: Vec<FaceId> = mesh.faces().collect();
+    faces.sort_by(|a, b| {
+        let (a, b) = (mesh.face_center(*a).unwrap_or_default().dot(way), mesh.face_center(*b).unwrap_or_default().dot(way));
+        a.total_cmp(&b)
+    });
+    faces.last().copied()
+}
+
+/// How many faces use each edge, as counts of edges by that number.
+fn edge_uses(mesh: &EditMesh) -> Vec<usize> {
+    mesh.edges().map(|e| mesh.edge_faces(e).len()).collect()
+}
+
+fn pull(mesh: &mut EditMesh, faces: &[FaceId], by: Vec3) -> Result<usize, String> {
+    let selected: Vec<Element> = faces.iter().map(|f| Element::Face(*f)).collect();
+    mesh.transform_selected(&selected, Mat4::from_translation(by))
+}
+
+#[test]
+fn an_extruded_cube_face_stays_closed_and_every_face_faces_out() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let top = face_towards(&mesh, Vec3::Y).unwrap();
+    let (verts, faces) = (mesh.vert_count(), mesh.face_count());
+    let out = extrude_faces(&mut mesh, &[top]).unwrap();
+    assert!(out.normal.dot(Vec3::Y) > 0.99, "the top faces up");
+    assert_eq!((out.faces.len(), out.sides.len()), (1, 4));
+    assert!(mesh.face_count() > faces && mesh.vert_count() > verts);
+    assert!(mesh.face_len(top).is_none(), "the old face is gone");
+    pull(&mut mesh, &out.faces, out.normal).unwrap();
+    mesh.validate().unwrap();
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "every edge still joins two faces, so the solid is closed");
+    let middle = mesh.verts().filter_map(|v| mesh.position(v)).sum::<Vec3>() / mesh.vert_count() as f32;
+    for f in mesh.faces().collect::<Vec<_>>() {
+        let (c, n) = (mesh.face_center(f).unwrap(), mesh.face_normal(f).unwrap());
+        assert!(n.dot(c - middle) > 0.0, "a face points in");
+    }
+    assert!(mesh.face_center(out.faces[0]).unwrap().y > 1.5, "the new top moved out");
+}
+
+#[test]
+fn an_extruded_plane_grows_walls_and_stays_open_underneath() {
+    let mut mesh = shapes::plane(2.0).unwrap();
+    let face = face_towards(&mesh, Vec3::Y).unwrap();
+    let out = extrude_faces(&mut mesh, &[face]).unwrap();
+    pull(&mut mesh, &out.faces, Vec3::Y).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.sides.len(), 4, "each of the plane's open edges gets a wall");
+    assert_eq!(edge_uses(&mesh).iter().filter(|n| **n == 1).count(), 4, "the bottom rim stays open");
+}
+
+#[test]
+fn faces_side_by_side_move_out_as_one_piece() {
+    let mut mesh = shapes::grid(2.0, 2, 1).unwrap();
+    let both: Vec<FaceId> = mesh.faces().collect();
+    let out = extrude_faces(&mut mesh, &both).unwrap();
+    assert_eq!(out.sides.len(), 6, "no wall between the two faces, only around them");
+    let [a, b] = [out.faces[0], out.faces[1]];
+    let shared = mesh.face_edges(a).into_iter().filter(|e| mesh.face_edges(b).contains(e)).count();
+    assert_eq!(shared, 1, "the two new faces still share their edge");
+    pull(&mut mesh, &out.faces, Vec3::Y).unwrap();
+    mesh.validate().unwrap();
+}
+
+#[test]
+fn nothing_a_closed_whole_or_a_missing_face_is_refused_and_leaves_the_mesh_alone() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let before = mesh.to_polygons();
+    assert!(extrude_faces(&mut mesh, &[]).is_err());
+    let all: Vec<FaceId> = mesh.faces().collect();
+    assert!(extrude_faces(&mut mesh, &all).is_err(), "a whole cube points every way");
+    let gone = face_towards(&mesh, Vec3::X).unwrap();
+    let mut other = shapes::cube(2.0).unwrap();
+    other.remove_face(gone).unwrap();
+    assert!(extrude_faces(&mut other, &[gone]).is_err());
+    assert_eq!(mesh.to_polygons(), before);
+}
