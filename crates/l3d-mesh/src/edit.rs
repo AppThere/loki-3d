@@ -131,6 +131,26 @@ impl EditMesh {
         Ok((out, skipped))
     }
 
+    /// Builds the mesh from triangles like [`from_tri_mesh`](Self::from_tri_mesh), but first joins the points that sit
+    /// at exactly the same place. Files split a vertex wherever its normal or texture coordinates change, and edit
+    /// tools need the surface whole, so this is how a mesh read from a file is opened for editing.
+    pub fn from_tri_mesh_welded(mesh: &TriMesh) -> Result<(Self, usize), String> {
+        let mut first: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::new();
+        let mut positions = Vec::new();
+        let mut remap = Vec::with_capacity(mesh.positions.len());
+        for p in &mesh.positions {
+            // +0 and −0 are the same place.
+            let key = (*p + Vec3::ZERO).to_array().map(f32::to_bits);
+            let index = *first.entry(key).or_insert_with(|| {
+                positions.push(*p);
+                positions.len() as u32 - 1
+            });
+            remap.push(index);
+        }
+        let indices = mesh.indices.iter().map(|&i| remap.get(i as usize).copied().unwrap_or(u32::MAX)).collect();
+        Self::from_tri_mesh(&TriMesh { positions, normals: Vec::new(), indices })
+    }
+
     /// How many vertices the mesh has.
     pub fn vert_count(&self) -> usize {
         self.verts.len()
@@ -381,6 +401,17 @@ impl EditMesh {
             }
         }
         (out, from)
+    }
+
+    /// Face `f` cut into triangles, as the points of each, counter-clockwise seen from the side the face faces; empty
+    /// for a missing face.
+    pub fn face_triangles(&self, f: FaceId) -> Vec<[Vec3; 3]> {
+        let points = self.face_points(f);
+        let normal = newell(&points).try_normalize().unwrap_or(Vec3::Z);
+        triangulate(&points, normal)
+            .into_iter()
+            .filter_map(|[a, b, c]| Some([*points.get(a as usize)?, *points.get(b as usize)?, *points.get(c as usize)?]))
+            .collect()
     }
 
     /// Checks every link: each element names elements that exist, and each cycle closes and holds what it should.

@@ -73,6 +73,10 @@ data class SceneState(
     val active: Long? = null,
     val undo: List<String> = emptyList(),
     val redo: List<String> = emptyList(),
+    /** In Edit mode, the kind of element a click picks: `vertex`, `edge` or `face`. */
+    val elementKind: String = "vertex",
+    /** In Edit mode, how many elements are selected. */
+    val elementsSelected: Int = 0,
 )
 
 /** The engine calls the window makes. Calls block: run them off the UI thread, one at a time. */
@@ -96,7 +100,12 @@ class SceneClient(transport: EngineTransport) : EngineClient(transport) {
             .mapValues { it.value.text() }
         val active = (call("session.selection") as? JsonObject)?.get("active")?.let { it as? JsonPrimitive }?.longOrNull
         val history = call("session.history") as? JsonObject
-        return SceneState(version, mode, objects, disabled, active, history?.get("undo").texts(), history?.get("redo").texts())
+        val edit = call("session.edit") as? JsonObject
+        return SceneState(
+            version, mode, objects, disabled, active, history?.get("undo").texts(), history?.get("redo").texts(),
+            elementKind = edit?.get("kind").text().ifEmpty { "vertex" },
+            elementsSelected = (edit?.get("selected") as? JsonArray)?.size ?: 0,
+        )
     }
 
     /** Opens a 3D view [width] × [height] pixels at [scale] pixels a point, in the theme's [style]; answers its id. */

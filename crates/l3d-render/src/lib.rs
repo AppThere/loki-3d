@@ -10,13 +10,16 @@
 //! * [`ViewRenderer`] draws one view: [`ViewRenderer::render`] takes a [`Frame`] (a [`RenderScene`], an
 //!   [`OrbitCamera`], a [`Style`], a [`Shading`] and an [`Overlay`]) and answers an [`Image`].
 //! * [`RenderScene::pick`] answers which object is under a point of the view, for clicking to select.
+//! * In Edit mode a scene carries an [`EditOverlay`]: the view draws the edited mesh's vertices, edges or face
+//!   centres over it, the selected ones larger and in the selection colour, and [`RenderScene::pick_element`]
+//!   answers which element is under a point.
 //! * [`Gizmo`] is the set of handles for moving, turning and scaling the selection by dragging, and
 //!   [`RenderScene::edited`] shows a drag on them before the engine makes it.
 
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
-use l3d_mesh::TriMesh;
+use l3d_mesh::{EditMesh, Element, ElementKind, TriMesh};
 
 mod camera;
 mod gizmo;
@@ -70,6 +73,22 @@ pub struct RenderScene {
     pub empties: Vec<EmptyInstance>,
     /// The world matrix of the active object, the one selected last, where the handles sit.
     pub active: Option<Mat4>,
+    /// The mesh being edited, in Edit mode.
+    pub edit: Option<EditOverlay>,
+}
+
+/// The mesh Edit mode is working on, and what of it is selected.
+#[derive(Clone, Debug)]
+pub struct EditOverlay {
+    /// Shared with the engine's edit state, so a scene snapshot copies no vertices.
+    pub mesh: Arc<EditMesh>,
+    /// Object space to world space.
+    pub model: Mat4,
+    /// The kind of element the pointer picks: vertices are drawn in vertex selection, face centres in face selection,
+    /// and edges always.
+    pub kind: ElementKind,
+    /// The selected elements; each is drawn with everything it covers (see [`EditMesh::cover`]).
+    pub selected: Vec<Element>,
 }
 
 impl RenderScene {

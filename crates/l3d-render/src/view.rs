@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use l3d_mesh::TriMesh;
+use l3d_mesh::{ElementKind, TriMesh};
 use wgpu::util::DeviceExt;
 
-use crate::{Gizmo, Gpu, Handle, Image, OrbitCamera, Overlay, RenderScene, Rgb, Screen, Shading, Style, Tool, ViewSurface};
+use crate::{EditOverlay, Gizmo, Gpu, Handle, Image, OrbitCamera, Overlay, RenderScene, Rgb, Screen, Shading, Style, Tool, ViewSurface};
 
 pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -16,6 +16,14 @@ pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth3
 const GRID_LINES: i32 = 20;
 /// How far a selected mesh's colour moves toward the selection colour, 0 to 1.
 const SELECTED_TINT: f32 = 0.6;
+/// Edit mode's edges, in points wide, and as wide when selected, so a selected edge stands out by more than its colour.
+const EDGE_WIDTH: f32 = 1.0;
+const SELECTED_EDGE_WIDTH: f32 = 3.0;
+/// Edit mode's vertices and face centres, in points across, and as big when selected.
+const POINT_SIZE: f32 = 5.0;
+const SELECTED_POINT_SIZE: f32 = 9.0;
+/// How much of the selection colour covers a selected face in Edit mode.
+const FACE_TINT: f32 = 0.3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -38,6 +46,16 @@ struct ObjectUniform {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct LineVertex {
     position: [f32; 3],
+    color: [f32; 4],
+}
+
+/// A corner of one of Edit mode's marks: see `mark_vs` in the shader.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct MarkVertex {
+    position: [f32; 3],
+    other: [f32; 3],
+    offset: [f32; 2],
     color: [f32; 4],
 }
 
@@ -103,6 +121,7 @@ pub struct ViewRenderer {
     xray_pipeline: wgpu::RenderPipeline,
     edge_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
+    mark_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     camera_buffer: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
@@ -212,6 +231,11 @@ impl ViewRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4],
         })];
+        let mark_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<MarkVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+        })];
         let (tri, lines) = (wgpu::PrimitiveTopology::TriangleList, wgpu::PrimitiveTopology::LineList);
         let (opaque, behind, over) = ((true, true), (true, false), (false, false));
         let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
@@ -219,6 +243,7 @@ impl ViewRenderer {
         let xray_pipeline = pipeline("x-ray", &scene_layout, "mesh_vs", "xray_fs", &mesh_buffers, tri, behind, blend);
         let edge_pipeline = pipeline("edges", &scene_layout, "edge_vs", "line_fs", &mesh_buffers, lines, opaque, None);
         let line_pipeline = pipeline("lines", &flat_layout, "line_vs", "line_fs", &line_buffers, lines, opaque, None);
+        let mark_pipeline = pipeline("marks", &flat_layout, "mark_vs", "line_fs", &mark_buffers, tri, behind, blend);
         let overlay_pipeline = pipeline("overlay", &flat_layout, "overlay_vs", "line_fs", &overlay_buffers, tri, over, blend);
         let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
         let object_stride = (std::mem::size_of::<ObjectUniform>() as u64).div_ceil(align) * align;
@@ -228,6 +253,7 @@ impl ViewRenderer {
             xray_pipeline,
             edge_pipeline,
             line_pipeline,
+            mark_pipeline,
             overlay_pipeline,
             camera_buffer,
             camera_group,
@@ -317,6 +343,14 @@ impl ViewRenderer {
                 usage: wgpu::BufferUsages::VERTEX,
             })
         });
+        let marks = scene.edit.as_ref().map(|edit| edit_marks(edit, style, shading, overlay.scale)).unwrap_or_default();
+        let mark_buffer = (!marks.is_empty()).then(|| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("marks"),
+                contents: bytemuck::cast_slice(&marks),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
         let mut flat = overlay_triangles(overlay, style);
         if let Some(gizmo) = &overlay.gizmo {
             flat.extend(gizmo_triangles(gizmo, &Screen { camera, width, height, scale: overlay.scale }, style));
@@ -391,6 +425,11 @@ impl ViewRenderer {
                     pass.set_index_buffer(edges.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..*edge_count, 0, 0..1);
                 }
+            }
+            if let Some(buffer) = &mark_buffer {
+                pass.set_pipeline(&self.mark_pipeline);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..count(marks.len())?, 0..1);
             }
             if let Some(buffer) = &overlay_buffer {
                 pass.set_pipeline(&self.overlay_pipeline);
@@ -621,6 +660,59 @@ fn linear(c: Rgb) -> [f32; 3] {
         let v = v.clamp(0.0, 1.0);
         if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
     })
+}
+
+/// Edit mode's marks on the edited mesh, in the world: the selected faces tinted, every edge, and the vertices or
+/// face centres the pointer picks, each selected one larger and in the selection colour, drawn after the others so
+/// it shows over them.
+fn edit_marks(edit: &EditOverlay, style: &Style, shading: Shading, scale: f32) -> Vec<MarkVertex> {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let mesh = &edit.mesh;
+    let covered = mesh.cover(&edit.selected);
+    let world = |p: Vec3| edit.model.transform_point3(p).to_array();
+    // Over lit faces, marks are drawn dark so they read against them; with no faces drawn, in the mesh's colour.
+    let plain = match shading {
+        Shading::Solid | Shading::Edges => rgba(style.wire, 1.0),
+        Shading::Wireframe | Shading::XRay => rgba(style.mesh, 1.0),
+    };
+    let picked = rgba(style.selected, 1.0);
+    let mut out = Vec::new();
+    let tint = rgba(style.selected, FACE_TINT);
+    for f in &covered.faces {
+        for corner in mesh.face_triangles(*f).into_iter().flatten() {
+            let p = world(corner);
+            out.push(MarkVertex { position: p, other: p, offset: [0.0, 0.0], color: tint });
+        }
+    }
+    let mut edges: Vec<(bool, [f32; 3], [f32; 3])> = mesh
+        .edges()
+        .filter_map(|e| {
+            let [a, b] = mesh.edge_verts(e)?;
+            Some((covered.edges.contains(&e), world(mesh.position(a)?), world(mesh.position(b)?)))
+        })
+        .collect();
+    edges.sort_by_key(|(on, _, _)| *on);
+    for (on, a, b) in edges {
+        let (width, color) = if on { (SELECTED_EDGE_WIDTH, picked) } else { (EDGE_WIDTH, plain) };
+        let h = width * scale / 2.0;
+        let corner = |position, other, across: f32| MarkVertex { position, other, offset: [across, 0.0], color };
+        // The far end's sides are mirrored, since across is measured from the other end.
+        let (a_up, a_down, b_up, b_down) = (corner(a, b, h), corner(a, b, -h), corner(b, a, -h), corner(b, a, h));
+        out.extend([a_up, a_down, b_up, a_down, b_down, b_up]);
+    }
+    let mut points: Vec<(bool, [f32; 3])> = match edit.kind {
+        ElementKind::Vertex => mesh.verts().filter_map(|v| Some((covered.vertices.contains(&v), world(mesh.position(v)?)))).collect(),
+        ElementKind::Face => mesh.faces().filter_map(|f| Some((covered.faces.contains(&f), world(mesh.face_center(f)?)))).collect(),
+        ElementKind::Edge => Vec::new(),
+    };
+    points.sort_by_key(|(on, _)| *on);
+    for (on, p) in points {
+        let (size, color) = if on { (SELECTED_POINT_SIZE, picked) } else { (POINT_SIZE, plain) };
+        let h = size * scale / 2.0;
+        let corner = |x: f32, y: f32| MarkVertex { position: p, other: p, offset: [x * h, y * h], color };
+        out.extend([corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)]);
+    }
+    out
 }
 
 fn rgba(c: Rgb, alpha: f32) -> [f32; 4] {

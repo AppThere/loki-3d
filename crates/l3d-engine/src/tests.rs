@@ -433,6 +433,23 @@ mod views {
     }
 
     #[test]
+    fn a_click_in_edit_mode_picks_an_element_of_the_edited_mesh() {
+        let mut s = Session::new();
+        let cube = s.execute("object.addCube", &json!({})).unwrap()["id"].as_u64().unwrap();
+        let _view = attach(&mut s);
+        s.execute("view.frameAll", &json!({})).unwrap();
+        s.execute("mode.edit", &json!({})).unwrap();
+        s.execute("mesh.selectFaces", &json!({})).unwrap();
+        let out = s.execute("view.pick", &json!({"x": 100.0, "y": 50.0})).unwrap();
+        assert!(out["picked"].is_u64(), "a face of the cube is under the middle of the view: {out}");
+        assert_eq!(out["selected"], json!([out["picked"]]));
+        assert_eq!(selected(&mut s), vec![cube], "the object selection stays as it was");
+        let out = s.execute("view.pick", &json!({"x": 1.0, "y": 99.0})).unwrap();
+        assert!(out["picked"].is_null());
+        assert_eq!(out["selected"], json!([]), "a click on empty space selects no element");
+    }
+
+    #[test]
     fn view_commands_need_a_view_and_framing_fits_the_scene() {
         let mut s = Session::new();
         assert!(s.call("engine.execute", &json!({"command": "view.frameAll"})).is_err());
@@ -650,4 +667,60 @@ fn a_shape_out_of_range_adds_nothing() {
     }
     assert_eq!(s.call("scene.objects", &json!({})).unwrap(), json!([]));
     assert!(s.call("session.history", &json!({})).unwrap()["undo"].as_array().unwrap().is_empty());
+}
+
+fn edit(s: &mut Session) -> Value {
+    s.call("session.edit", &json!({})).unwrap()
+}
+
+#[test]
+fn edit_mode_selects_elements_and_keeps_the_same_part_selected_across_kinds() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    let out = s.execute("mode.edit", &json!({})).unwrap();
+    assert_eq!((out["kind"].as_str(), out["vertices"].as_u64(), out["faces"].as_u64()), (Some("vertex"), Some(8), Some(6)));
+    s.execute("mesh.selectFaces", &json!({})).unwrap();
+    let faces = s.call("mesh.elements", &json!({})).unwrap();
+    let top = faces["elements"].as_array().unwrap().iter().find(|f| f["position"][1].as_f64() > Some(0.5)).expect("the top face")["id"].clone();
+    let out = s.execute("mesh.select", &json!({"ids": [top]})).unwrap();
+    assert_eq!(out["selected"], json!([top]));
+    // The same part of the mesh stays selected as the kind changes: the top face's four corners, then its four sides.
+    let out = s.execute("mesh.selectVertices", &json!({})).unwrap();
+    assert_eq!(out["selected"].as_array().map(Vec::len), Some(4));
+    let corners = s.call("mesh.elements", &json!({})).unwrap();
+    assert!(corners["elements"].as_array().unwrap().iter().all(|v| v["selected"] == json!(v["position"][1].as_f64() > Some(0.0))));
+    let out = s.execute("mesh.selectEdges", &json!({})).unwrap();
+    assert_eq!(out["selected"].as_array().map(Vec::len), Some(4));
+    let out = s.execute("mesh.selectFaces", &json!({})).unwrap();
+    assert_eq!(out["selected"], json!([top]));
+    let out = s.execute("object.selectAll", &json!({})).unwrap();
+    assert_eq!(out["selected"].as_array().map(Vec::len), Some(6), "select all takes every face");
+    s.execute("object.selectNone", &json!({})).unwrap();
+    assert_eq!(edit(&mut s)["selected"], json!([]));
+    assert!(s.execute("mesh.select", &json!({"ids": [12345]})).is_err(), "an id the mesh doesn't have is refused");
+    let history = s.call("session.history", &json!({})).unwrap();
+    assert_eq!(history["undo"].as_array().map(Vec::len), Some(1), "selecting makes no undo step, only adding the cube did");
+    s.execute("mode.object", &json!({})).unwrap();
+    assert!(edit(&mut s)["object"].is_null());
+    assert!(s.execute("mesh.selectFaces", &json!({})).is_err(), "selecting elements needs Edit mode");
+}
+
+#[test]
+fn edit_mode_needs_a_mesh_and_ends_when_its_object_is_no_longer_active() {
+    let mut s = Session::new();
+    assert!(s.execute("mode.edit", &json!({})).is_err(), "nothing is selected");
+    s.execute("object.addEmpty", &json!({})).unwrap();
+    assert!(s.execute("mode.edit", &json!({})).is_err(), "an empty has no mesh");
+    // A mesh that is only triangles opens too, with as many faces as it has triangles.
+    let sphere = s.execute("object.addSphere", &json!({"detail": 1})).unwrap();
+    let out = s.execute("mode.edit", &json!({})).unwrap();
+    assert_eq!(out["faces"], sphere["triangles"]);
+    assert!(s.execute("object.delete", &json!({})).is_err(), "Delete doesn't take the object away while its mesh is edited");
+    assert!(s.execute("object.select", &json!({"ids": [1]})).is_err());
+    s.execute("object.addPlane", &json!({})).unwrap();
+    assert_eq!(s.mode(), Mode::Object, "adding an object makes it the active one, which ends Edit mode");
+    s.execute("mode.edit", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.mode(), Mode::Object, "undoing the plane's adding takes away the object being edited");
+    assert!(edit(&mut s)["object"].is_null());
 }

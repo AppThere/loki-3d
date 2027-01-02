@@ -1,7 +1,7 @@
 //! The command registry: every action a menu, a tool, a shortcut, the CLI or an agent can take.
 
 use l3d_core::{EulerRot, Id, Mat4, Quat, Transform, Vec3};
-use l3d_mesh::{EditMesh, TriMesh, shapes};
+use l3d_mesh::{EditMesh, ElementKind, TriMesh, shapes};
 use l3d_render::{Shading, Tool};
 use serde_json::{Value, json};
 
@@ -240,9 +240,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         menu: "Mode/Edit",
         shortcut: "",
         params: "",
-        enabled: |_| not_built("Edit mode"),
+        enabled: Session::can_edit,
         undo: None,
-        run: |s, _| switch(s, Mode::Edit),
+        run: |s, _| s.enter_edit(),
     },
     CommandSpec {
         id: "mode.sculpt",
@@ -293,7 +293,15 @@ pub static COMMANDS: &[CommandSpec] = &[
         menu: "Object/Delete",
         shortcut: "Delete",
         params: "id: integer (optional); ids: array of integer (optional; the selection when both are left out)",
-        enabled: |s| if s.scene.objects().is_empty() { Err("there are no objects".to_owned()) } else { Ok(()) },
+        enabled: |s| {
+            if s.mode == Mode::Edit {
+                Err("deleting vertices, edges and faces isn't built yet; leave Edit mode to delete objects".to_owned())
+            } else if s.scene.objects().is_empty() {
+                Err("there are no objects".to_owned())
+            } else {
+                Ok(())
+            }
+        },
         undo: Some("Delete"),
         run: |s, p| {
             let ids = match p.get("id") {
@@ -454,7 +462,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         menu: "Select/Objects",
         shortcut: "",
         params: "ids: array of integer; extend: boolean (optional, false: adds to the selection instead of replacing it)",
-        enabled: always,
+        enabled: |s| if s.mode == Mode::Edit { Err("leave Edit mode to select objects".to_owned()) } else { Ok(()) },
         undo: None,
         run: |s, p| {
             let ids = ids_list(s, p.get("ids").ok_or("needs the \"ids\" to select")?)?;
@@ -477,6 +485,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         undo: None,
         run: |s, _| {
+            if s.mode == Mode::Edit {
+                s.select_all_elements(true);
+                return Ok(s.edit_json());
+            }
             let active = s.selection.last().copied();
             s.selection = s.scene.objects().iter().map(|o| o.id).filter(|id| Some(*id) != active).chain(active).collect();
             Ok(s.selection_json())
@@ -491,8 +503,56 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         undo: None,
         run: |s, _| {
+            if s.mode == Mode::Edit {
+                s.select_all_elements(false);
+                return Ok(s.edit_json());
+            }
             s.selection.clear();
             Ok(s.selection_json())
+        },
+    },
+    CommandSpec {
+        id: "mesh.selectVertices",
+        label: "Select vertices",
+        menu: "Select/Vertices",
+        shortcut: "",
+        params: "",
+        enabled: |s| s.editing().map(|_| ()),
+        undo: None,
+        run: |s, _| s.set_element_kind(ElementKind::Vertex),
+    },
+    CommandSpec {
+        id: "mesh.selectEdges",
+        label: "Select edges",
+        menu: "Select/Edges",
+        shortcut: "",
+        params: "",
+        enabled: |s| s.editing().map(|_| ()),
+        undo: None,
+        run: |s, _| s.set_element_kind(ElementKind::Edge),
+    },
+    CommandSpec {
+        id: "mesh.selectFaces",
+        label: "Select faces",
+        menu: "Select/Faces",
+        shortcut: "",
+        params: "",
+        enabled: |s| s.editing().map(|_| ()),
+        undo: None,
+        run: |s, _| s.set_element_kind(ElementKind::Face),
+    },
+    CommandSpec {
+        id: "mesh.select",
+        label: "Select elements",
+        menu: "Select/Elements",
+        shortcut: "",
+        params: "ids: array of integer (vertices, edges or faces, whichever Edit mode is selecting, as mesh.elements lists them); extend: boolean (optional, false: adds to the selection instead of replacing it)",
+        enabled: |s| s.editing().map(|_| ()),
+        undo: None,
+        run: |s, p| {
+            let elements = s.elements_by_number(p.get("ids").ok_or("needs the \"ids\" to select")?)?;
+            s.select_elements(&elements, p.get("extend").and_then(Value::as_bool).unwrap_or(false));
+            Ok(s.edit_json())
         },
     },
     CommandSpec {
@@ -642,6 +702,17 @@ pub static COMMANDS: &[CommandSpec] = &[
             };
             let (x, y) = (coordinate("x")?, coordinate("y")?);
             let extend = p.get("extend").and_then(Value::as_bool).unwrap_or(false);
+            if s.mode == Mode::Edit {
+                let Some((element, mesh)) = s.active_view()?.with(|v| v.pick_element_at(x, y)) else {
+                    return Err("the view isn't showing the mesh being edited yet".to_owned());
+                };
+                s.apply_element_pick(element, mesh, extend);
+                let mut out = s.edit_json();
+                if let Some(map) = out.as_object_mut() {
+                    map.insert("picked".to_owned(), json!(element.map(|e| e.number())));
+                }
+                return Ok(out);
+            }
             let picked = s.active_view()?.with(|v| v.pick_at(x, y));
             s.apply_pick(picked, extend);
             let mut out = s.selection_json();
