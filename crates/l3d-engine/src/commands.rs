@@ -661,6 +661,22 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "mesh.bevel",
+        label: "Bevel",
+        menu: "Mesh/Bevel",
+        shortcut: "",
+        params: "width: number (metres along the neighbouring edges, how far each new face cuts into the faces beside the bevelled edge; default: a tenth of the bevelled edges' average length)",
+        enabled: Session::can_bevel,
+        undo: Some("Bevel"),
+        run: |s, p| {
+            let width = match p.get("width") {
+                None => None,
+                Some(v) => Some(v.as_f64().filter(|n| n.is_finite()).ok_or("width must be a number")? as f32),
+            };
+            s.bevel(width)
+        },
+    },
+    CommandSpec {
         id: "object.move",
         label: "Move",
         menu: "Object/Transform/Move",

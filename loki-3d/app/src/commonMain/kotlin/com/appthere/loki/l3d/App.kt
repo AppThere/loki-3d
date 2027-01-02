@@ -320,6 +320,13 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                     ) {
                         Text(tr("Loop Cut"))
                     }
+                    // Cuts off the selected edges with a narrow slanted face each, and selects the new faces.
+                    TextButton(
+                        onClick = { run("mesh.bevel", done = tr("Bevelled the selected edges.")) },
+                        enabled = client != null && "mesh.bevel" !in state.disabled,
+                    ) {
+                        Text(tr("Bevel"))
+                    }
                 }
                 for ((name, label, icon) in TOOLS) {
                     IconToggleButton(
