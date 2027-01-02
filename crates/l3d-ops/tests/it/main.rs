@@ -1,8 +1,8 @@
 //! The edit tools, on meshes built from the starting shapes.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use l3d_mesh::{EdgeId, EditMesh, Element, FaceId, shapes};
-use l3d_ops::{MAX_LOOP_CUTS, bevel_edges, bridge_edges, extrude_faces, groups_by_distance, inset_faces, knife, loop_cut, merge_verts};
+use l3d_ops::{MAX_LOOP_CUTS, bevel_edges, bridge_edges, extrude_faces, groups_by_distance, inset_faces, knife, loop_cut, merge_verts, unwrap};
 
 /// The face whose centre lies furthest along `way`.
 fn face_towards(mesh: &EditMesh, way: Vec3) -> Option<FaceId> {
@@ -574,4 +574,103 @@ fn a_merge_needs_distinct_groups_a_place_for_each_and_a_sensible_distance() {
     for d in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert!(groups_by_distance(&mesh, &verts, d, |p| p).is_err(), "distance {d}");
     }
+}
+
+/// Marks as seams the edges whose both ends `pick` says yes to.
+fn seam_where(mesh: &mut EditMesh, pick: impl Fn(Vec3, Vec3) -> bool) {
+    let edges: Vec<EdgeId> =
+        mesh.edges().filter(|e| mesh.edge_verts(*e).and_then(|[a, b]| Some(pick(mesh.position(a)?, mesh.position(b)?))).unwrap_or(false)).collect();
+    for e in edges {
+        assert!(mesh.set_seam(e, true).is_ok());
+    }
+}
+
+/// The lengths of face `f`'s sides on the texture, and the angles at its corners in degrees.
+fn uv_sides_and_angles(mesh: &EditMesh, f: FaceId) -> (Vec<f32>, Vec<f32>) {
+    let uv = mesh.face_uvs(f).unwrap_or_default();
+    let n = uv.len();
+    let sides = (0..n).map(|i| uv[i].distance(uv[(i + 1) % n])).collect();
+    let angles = (0..n).map(|i| (uv[(i + n - 1) % n] - uv[i]).angle_to(uv[(i + 1) % n] - uv[i]).abs().to_degrees()).collect();
+    (sides, angles)
+}
+
+/// The signed area of a polygon on the texture: above zero when it runs counter-clockwise.
+fn uv_area(uv: &[Vec2]) -> f32 {
+    (0..uv.len()).map(|i| uv[i].perp_dot(uv[(i + 1) % uv.len()])).sum::<f32>() / 2.0
+}
+
+/// Whether `p` is strictly inside the convex polygon `uv`, which runs counter-clockwise.
+fn inside(uv: &[Vec2], p: Vec2) -> bool {
+    (0..uv.len()).all(|i| (uv[(i + 1) % uv.len()] - uv[i]).perp_dot(p - uv[i]) > 1e-5)
+}
+
+#[test]
+fn a_cube_cut_along_its_top_and_upright_edges_lies_flat_as_a_cross_and_a_square_without_stretching() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    // The four edges round the top, and the four upright edges.
+    seam_where(&mut mesh, |a, b| (a.y > 0.0 && b.y > 0.0) || (a.x == b.x && a.z == b.z));
+    let out = unwrap(&mut mesh, 0.02).unwrap();
+    assert_eq!((out.charts, out.faces, out.closed), (2, 6, 0), "the top comes off on its own and the rest opens out");
+    let faces: Vec<FaceId> = mesh.faces().collect();
+    let first = uv_sides_and_angles(&mesh, faces[0]).0[0];
+    for &f in &faces {
+        let (sides, angles) = uv_sides_and_angles(&mesh, f);
+        assert!(sides.iter().all(|s| (s - first).abs() < first * 0.01), "every face is a square of one size: {sides:?}");
+        assert!(angles.iter().all(|a| (a - 90.0).abs() < 1.0), "with square corners: {angles:?}");
+        let uv = mesh.face_uvs(f).unwrap();
+        assert!(uv_area(&uv) > 0.0, "and none turned over");
+        assert!(uv.iter().all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)), "inside the square: {uv:?}");
+    }
+    for &f in &faces {
+        for &g in &faces {
+            let centre = mesh.face_uvs(g).unwrap().iter().sum::<Vec2>() / 4.0;
+            assert!(f == g || !inside(&mesh.face_uvs(f).unwrap(), centre), "no two faces lie over each other");
+        }
+    }
+}
+
+#[test]
+fn an_open_cylinder_side_unrolls_to_a_strip_as_long_as_it_is_round() {
+    let (radius, depth, segments) = (1.0, 1.5, 24);
+    let mut mesh = shapes::cylinder(radius, depth, segments).unwrap();
+    // The rims come off the ends, and one upright edge cuts the side open.
+    let cut = mesh.position(mesh.verts().next().unwrap()).unwrap();
+    seam_where(&mut mesh, |a, b| a.y == b.y || (a.x == cut.x && a.z == cut.z && b.x == cut.x && b.z == cut.z));
+    let out = unwrap(&mut mesh, 0.02).unwrap();
+    assert_eq!((out.charts, out.closed), (3, 0), "the two ends and the side");
+    let side: Vec<FaceId> = mesh.faces().filter(|f| mesh.face_len(*f) == Some(4)).collect();
+    let corners: Vec<Vec2> = side.iter().flat_map(|f| mesh.face_uvs(*f).unwrap()).collect();
+    let (lo, hi) = corners.iter().fold((corners[0], corners[0]), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let (long, short) = ((hi - lo).max_element(), (hi - lo).min_element());
+    let round = segments as f32 * 2.0 * radius * (std::f32::consts::PI / segments as f32).sin();
+    assert!(((long / short) - round / depth).abs() < 0.02 * round / depth, "the strip's ends are {long} by {short}");
+    let ends: Vec<FaceId> = mesh.faces().filter(|f| mesh.face_len(*f) == Some(segments as usize)).collect();
+    let (end, strip) = (uv_area(&mesh.face_uvs(ends[0]).unwrap()), side.iter().map(|f| uv_area(&mesh.face_uvs(*f).unwrap())).sum::<f32>());
+    let surface = std::f32::consts::PI * radius * radius / (round * depth);
+    assert!((end / strip - surface).abs() < 0.05 * surface, "each part keeps its size against the others");
+}
+
+#[test]
+fn a_sphere_with_no_seam_is_laid_out_but_reported_as_closed() {
+    let mut mesh = shapes::uv_sphere(1.0, 12, 6).unwrap();
+    let out = unwrap(&mut mesh, 0.0).unwrap();
+    assert_eq!((out.charts, out.closed), (1, 1), "nothing opens the sphere");
+    assert_eq!(mesh.uv_face_count(), mesh.face_count(), "every face still has a place");
+    let mut sphere = shapes::uv_sphere(1.0, 12, 6).unwrap();
+    seam_where(&mut sphere, |a, b| a.z.abs() < 1e-6 && b.z.abs() < 1e-6 && a.x >= -1e-6 && b.x >= -1e-6);
+    assert_eq!(unwrap(&mut sphere, 0.0).unwrap().closed, 0, "a seam from pole to pole opens it");
+}
+
+#[test]
+fn an_unwrap_needs_faces_and_a_sensible_margin_and_a_refusal_changes_nothing() {
+    let mut mesh = shapes::grid(1.0, 2, 2).unwrap();
+    for margin in [-0.1, 0.3, f32::NAN] {
+        assert!(unwrap(&mut mesh, margin).is_err(), "margin {margin}");
+    }
+    assert_eq!(mesh.uv_face_count(), 0, "nothing was laid out");
+    assert!(unwrap(&mut EditMesh::new(), 0.0).is_err(), "nothing to lay out");
+    unwrap(&mut mesh, 0.0).unwrap();
+    let faces: Vec<FaceId> = mesh.faces().collect();
+    let sizes: Vec<f32> = faces.iter().map(|f| uv_area(&mesh.face_uvs(*f).unwrap())).collect();
+    assert!(sizes.iter().all(|s| (s - sizes[0]).abs() < sizes[0] * 0.01), "a flat grid keeps its squares even: {sizes:?}");
 }

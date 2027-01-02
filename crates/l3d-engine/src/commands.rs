@@ -713,6 +713,42 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: |s, _| s.bridge(),
     },
     CommandSpec {
+        id: "mesh.markSeam",
+        label: "Mark Seam",
+        menu: "UV/Mark Seam",
+        shortcut: "",
+        params: "none (marks the edges the selection covers as UV seams, where an unwrap cuts the surface open; answers how many changed as changed)",
+        enabled: Session::can_mark_seams,
+        undo: Some("Mark Seam"),
+        run: |s, _| s.mark_seams(true),
+    },
+    CommandSpec {
+        id: "mesh.clearSeam",
+        label: "Clear Seam",
+        menu: "UV/Clear Seam",
+        shortcut: "",
+        params: "none (clears the seam mark from the edges the selection covers; answers how many changed as changed)",
+        enabled: Session::can_mark_seams,
+        undo: Some("Clear Seam"),
+        run: |s, _| s.mark_seams(false),
+    },
+    CommandSpec {
+        id: "mesh.unwrap",
+        label: "Unwrap",
+        menu: "UV/Unwrap",
+        shortcut: "",
+        params: "margin: number (the gap between pieces as a share of the texture's side, 0 to 0.25, about; default 0.02). Lays every face of the mesh out on the texture square, cut open along the seams, keeping each face's angles as near as it can and each piece at its size against the others; answers how many pieces it made as charts and how many close up with no seam to open them as closed, which come out folded over",
+        enabled: Session::can_unwrap,
+        undo: Some("Unwrap"),
+        run: |s, p| {
+            let margin = match p.get("margin") {
+                None => 0.02,
+                Some(v) => v.as_f64().filter(|n| n.is_finite()).ok_or("margin must be a number")? as f32,
+            };
+            s.unwrap(margin)
+        },
+    },
+    CommandSpec {
         id: "mesh.knife",
         label: "Knife",
         menu: "Mesh/Knife",

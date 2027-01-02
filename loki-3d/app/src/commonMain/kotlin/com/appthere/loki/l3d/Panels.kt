@@ -46,10 +46,15 @@ import androidx.compose.ui.unit.dp
 import com.appthere.loki.kit.formatNumber
 import com.appthere.loki.kit.tr
 import com.appthere.loki.kit.trf
+import com.appthere.loki.kit.trn
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Lucide
 import kotlin.math.abs
 import kotlin.math.roundToLong
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 // The dock's panels: the scene's objects as a tree, the picked object's properties, and the undo history. Each
 // change is an engine command, so the CLI and agents can make every change these panels make.
@@ -58,6 +63,19 @@ import kotlin.math.roundToLong
  * [objects] in the order the tree shows them, each with its depth: every object under its parent, in the scene's
  * order. An object whose parent is missing, or whose parents loop, shows at the top, so none is ever hidden.
  */
+/**
+ * What an unwrap did, from what `mesh.unwrap` answered: how many pieces it laid out, and, when some close up with no
+ * seam to open them, that those come out folded over and seams would open them.
+ */
+internal fun unwrapMessage(answer: JsonElement): String {
+    val fields = answer as? JsonObject
+    val count = { name: String -> (fields?.get(name) as? JsonPrimitive)?.intOrNull ?: 0 }
+    val (charts, closed) = count("charts") to count("closed")
+    val laid = trn(charts, "Unwrapped the mesh into {n} piece.", "Unwrapped the mesh into {n} pieces.")
+    if (closed == 0) return laid
+    return laid + " " + trn(closed, "{n} piece closes up with no seam, so it lies folded over: mark seams to open it.", "{n} pieces close up with no seam, so they lie folded over: mark seams to open them.")
+}
+
 internal fun treeOrder(objects: List<SceneObject>): List<Pair<SceneObject, Int>> {
     val ids = objects.mapTo(HashSet()) { it.id }
     val children = objects.groupBy { o -> o.parent?.takeIf { it in ids && it != o.id } }
