@@ -2,7 +2,7 @@
 
 use glam::{Mat4, Vec3};
 use l3d_mesh::{EdgeId, EditMesh, Element, FaceId, shapes};
-use l3d_ops::{MAX_LOOP_CUTS, bevel_edges, extrude_faces, inset_faces, knife, loop_cut};
+use l3d_ops::{MAX_LOOP_CUTS, bevel_edges, bridge_edges, extrude_faces, inset_faces, knife, loop_cut};
 
 /// The face whose centre lies furthest along `way`.
 fn face_towards(mesh: &EditMesh, way: Vec3) -> Option<FaceId> {
@@ -335,4 +335,118 @@ fn a_knife_needs_a_line_that_crosses_a_face() {
     assert!(knife(&mut copy, &faces, Vec3::new(5.0, 0.0, 0.0), Vec3::X, &|_| true).is_err(), "a plane beside the cube");
     assert!(knife(&mut copy, &faces, Vec3::ZERO, Vec3::X, &|_| false).is_err(), "a line that reaches nothing");
     assert_eq!((copy.face_count(), copy.vert_count()), (cube.face_count(), cube.vert_count()), "a refusal changes nothing");
+}
+
+/// Whether the two faces on every edge go along it opposite ways, so the surface has one outside throughout.
+fn one_outside(mesh: &EditMesh) -> bool {
+    mesh.edges().all(|e| {
+        let Some([a, b]) = mesh.edge_verts(e) else { return false };
+        let along = |f: &FaceId| {
+            let corners = mesh.face_verts(*f);
+            corners.iter().zip(corners.iter().cycle().skip(1)).any(|(p, q)| (*p, *q) == (a, b))
+        };
+        let faces = mesh.edge_faces(e);
+        faces.len() != 2 || along(&faces[0]) != along(&faces[1])
+    })
+}
+
+/// The outline edges of `faces`.
+fn outline(mesh: &EditMesh, faces: &[FaceId]) -> Vec<EdgeId> {
+    faces.iter().flat_map(|f| mesh.face_edges(*f)).collect()
+}
+
+#[test]
+fn bridging_the_holes_of_two_opposite_cube_faces_makes_a_tunnel() {
+    let mut mesh = shapes::cube(2.0).unwrap();
+    let mut ends = Vec::new();
+    for way in [Vec3::Z, -Vec3::Z] {
+        let face = face_towards(&mesh, way).unwrap();
+        ends.extend(inset_faces(&mut mesh, &[face], 0.4).unwrap().faces);
+    }
+    let edges = outline(&mesh, &ends);
+    for f in ends {
+        mesh.remove_face(f).unwrap();
+    }
+    let out = bridge_edges(&mut mesh, &edges).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.faces.len(), 4);
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "the tunnel closes the two holes");
+    assert!(one_outside(&mesh));
+    for f in &out.faces {
+        let n = mesh.face_normal(*f).unwrap();
+        assert!(n.z.abs() < 1e-4, "each tunnel wall runs straight through, untwisted");
+        assert!(mesh.face_center(*f).unwrap().dot(n) < 0.0, "and faces into the hole, where the tunnel's outside is");
+    }
+}
+
+#[test]
+fn bridging_two_squares_turned_against_each_other_makes_a_box_without_a_twist() {
+    // A square facing down and, above it, a larger one facing up whose corners are listed from a different start.
+    let points = [
+        Vec3::new(-1.0, 0.0, -1.0),
+        Vec3::new(1.0, 0.0, -1.0),
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::new(-1.0, 0.0, 1.0),
+        Vec3::new(1.5, 2.0, 1.5),
+        Vec3::new(1.5, 2.0, -1.5),
+        Vec3::new(-1.5, 2.0, -1.5),
+        Vec3::new(-1.5, 2.0, 1.5),
+    ];
+    let mut mesh = EditMesh::from_polygons(&points, &[vec![0, 1, 2, 3], vec![4, 5, 6, 7]]).unwrap();
+    assert!(mesh.faces().all(|f| mesh.face_normal(f).unwrap().y.abs() > 0.99));
+    let edges: Vec<EdgeId> = mesh.edges().collect();
+    let out = bridge_edges(&mut mesh, &edges).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.faces.len(), 4);
+    assert!(edge_uses(&mesh).iter().all(|n| *n == 2), "the box is closed");
+    assert!(one_outside(&mesh));
+    assert!(faces_point_out(&mesh), "every side leans out, with no crossed corners");
+}
+
+#[test]
+fn bridging_two_open_runs_joins_them_end_to_end() {
+    // Two strips of two squares each, side by side with a gap between their facing borders.
+    let mut points = Vec::new();
+    for x in [0.0, 1.0, 3.0, 4.0] {
+        for z in [0.0, 1.0, 2.0] {
+            points.push(Vec3::new(x, 0.0, z));
+        }
+    }
+    let at = |i: u32, j: u32| i * 3 + j;
+    let faces = vec![
+        vec![at(0, 0), at(0, 1), at(1, 1), at(1, 0)],
+        vec![at(0, 1), at(0, 2), at(1, 2), at(1, 1)],
+        vec![at(2, 0), at(2, 1), at(3, 1), at(3, 0)],
+        vec![at(2, 1), at(2, 2), at(3, 2), at(3, 1)],
+    ];
+    let mut mesh = EditMesh::from_polygons(&points, &faces).unwrap();
+    let facing: Vec<EdgeId> = mesh
+        .edges()
+        .filter(|e| mesh.edge_verts(*e).is_some_and(|ends| ends.iter().all(|v| mesh.position(*v).is_some_and(|p| p.x == 1.0 || p.x == 3.0))))
+        .collect();
+    assert_eq!(facing.len(), 4);
+    let open = edge_uses(&mesh).iter().filter(|n| **n == 1).count();
+    let out = bridge_edges(&mut mesh, &facing).unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(out.faces.len(), 2);
+    assert_eq!(edge_uses(&mesh).iter().filter(|n| **n == 1).count(), open - 4 + 2, "the facing borders close, two gap ends stay open");
+    assert!(mesh.faces().all(|f| mesh.face_normal(f).is_some_and(|n| n.y > 0.99)), "the new faces face up like the strips");
+}
+
+#[test]
+fn a_bridge_needs_two_matching_runs_of_open_edges() {
+    let cube = shapes::cube(2.0).unwrap();
+    let mut copy = cube.clone();
+    let edge = cube.edges().next().unwrap();
+    assert!(bridge_edges(&mut copy, &[edge]).is_err(), "a cube's edges already have two faces");
+    let mut plane = shapes::plane(2.0).unwrap();
+    let border: Vec<EdgeId> = plane.edges().collect();
+    assert!(bridge_edges(&mut plane, &border).is_err(), "one loop alone");
+    assert!(bridge_edges(&mut plane, &[]).is_err());
+    let points =
+        [Vec3::ZERO, Vec3::X, Vec3::Z, Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 1.0, 1.0), Vec3::new(0.0, 1.0, 1.0)];
+    let mut shapes_apart = EditMesh::from_polygons(&points, &[vec![0, 1, 2], vec![3, 4, 5, 6]]).unwrap();
+    let all: Vec<EdgeId> = shapes_apart.edges().collect();
+    assert!(bridge_edges(&mut shapes_apart, &all).is_err(), "three corners can't pair with four");
+    assert_eq!((copy.face_count(), plane.face_count(), shapes_apart.face_count()), (6, 1, 2), "a refusal changes nothing");
 }

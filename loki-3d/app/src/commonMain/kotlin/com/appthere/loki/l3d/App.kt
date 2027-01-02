@@ -332,6 +332,13 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                     ) {
                         Text(tr("Bevel"))
                     }
+                    // Joins two loops of border edges with a band of faces, or turns two selected faces into a tunnel.
+                    TextButton(
+                        onClick = { run("mesh.bridge", done = tr("Joined the selected loops with a band of faces.")) },
+                        enabled = client != null && "mesh.bridge" !in state.disabled,
+                    ) {
+                        Text(tr("Bridge"))
+                    }
                 }
                 for ((name, label, icon) in TOOLS) {
                     if (name == "knife" && state.mode != "edit") continue

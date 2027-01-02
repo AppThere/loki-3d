@@ -6,11 +6,12 @@
 //! keeps its triangles until a tool changes the mesh. Selecting elements, like selecting objects, is not a change to
 //! the document, so it makes no undo step.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use l3d_core::{Id, ObjectKind};
 use l3d_core::{Mat4, Vec2, Vec3};
-use l3d_mesh::{EdgeId, EditMesh, Element, ElementKind, FaceId, TriMesh};
+use l3d_mesh::{EdgeId, EditMesh, Element, ElementKind, FaceId, TriMesh, VertId};
 use l3d_render::{EditOverlay, OrbitCamera, Ray, screen_projection};
 use serde_json::{Value, json};
 
@@ -365,6 +366,58 @@ impl Session {
         let out = l3d_ops::knife(&mut mesh, &faces, origin, normal, &on_line)?;
         let cut: Vec<Element> = out.edges.iter().map(|e| Element::Edge(*e)).collect();
         Ok(self.keep_changed(object, mesh, &cut))
+    }
+
+    /// Why the selection can't be bridged now, if it can't: bridge needs edges or faces.
+    pub(crate) fn can_bridge(&self) -> Result<(), String> {
+        let edit = self.editing()?;
+        if edit.mesh.cover(&edit.selected).edges.is_empty() {
+            Err("select two loops of border edges, or two faces to replace with a tunnel".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Joins two runs of open edges with a band of faces, and selects the band. When the selection covers faces,
+    /// they are taken out first and the outlines of what they covered are joined, so two faces become a tunnel or a
+    /// handle between them.
+    pub(crate) fn bridge(&mut self) -> Result<Value, String> {
+        self.can_bridge()?;
+        let edit = self.editing()?;
+        let (object, mut mesh) = (edit.object, EditMesh::clone(&edit.mesh));
+        let covered = mesh.cover(&edit.selected);
+        let mut edges: Vec<EdgeId> = if covered.faces.is_empty() {
+            covered.edges.into_iter().collect()
+        } else {
+            // The outline of the covered faces: their edges that only one of them uses.
+            let mut uses: HashMap<EdgeId, usize> = HashMap::new();
+            for f in &covered.faces {
+                for e in mesh.face_edges(*f) {
+                    *uses.entry(e).or_default() += 1;
+                }
+            }
+            let mut faces: Vec<FaceId> = covered.faces.iter().copied().collect();
+            faces.sort_by_key(|f| Element::Face(*f).number());
+            let corners: HashSet<VertId> = faces.iter().flat_map(|f| mesh.face_verts(*f)).collect();
+            for f in faces {
+                mesh.remove_face(f)?;
+            }
+            // Edges and vertices inside the taken-out faces would be left loose, so they go too.
+            for (&e, &n) in &uses {
+                if n > 1 && mesh.edge_faces(e).is_empty() {
+                    mesh.remove_edge(e)?;
+                }
+            }
+            for v in corners {
+                if mesh.vert_edges(v).is_empty() {
+                    mesh.remove_vert(v)?;
+                }
+            }
+            uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect()
+        };
+        edges.sort_by_key(|e| Element::Edge(*e).number());
+        let out = l3d_ops::bridge_edges(&mut mesh, &edges)?;
+        Ok(self.keep_changed_faces(object, mesh, &out.faces))
     }
 
     /// Replaces object `id`'s polygons, and the triangles cut from them.

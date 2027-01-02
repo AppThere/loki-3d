@@ -1033,3 +1033,45 @@ fn a_knife_line_across_the_view_cuts_the_faces_it_crosses_in_one_undo_step() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(edit(&mut s)["faces"], before["faces"]);
 }
+
+#[test]
+fn bridging_two_inset_faces_of_a_cube_makes_a_tunnel_in_one_undo_step() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    assert!(s.execute("mesh.bridge", &json!({})).is_err(), "nothing is selected");
+    s.execute("mesh.selectFaces", &json!({})).unwrap();
+    // The face whose middle is at `z`, with x and y near nothing.
+    let face_at = |s: &mut Session, z: f64| {
+        let faces = s.call("mesh.elements", &json!({})).unwrap();
+        faces["elements"]
+            .as_array()
+            .and_then(|all| {
+                all.iter().find(|f| {
+                    let p = |i: usize| f["position"][i].as_f64().unwrap_or(f64::NAN);
+                    p(0).abs() < 1e-3 && p(1).abs() < 1e-3 && (p(2) - z).abs() < 1e-3
+                })
+            })
+            .map(|f| f["id"].clone())
+    };
+    let mut inner = Vec::new();
+    for z in [1.0, -1.0] {
+        let face = face_at(&mut s, z).unwrap();
+        s.execute("mesh.select", &json!({"ids": [face]})).unwrap();
+        s.execute("mesh.inset", &json!({"thickness": 0.3})).unwrap();
+        inner.push(face_at(&mut s, z).unwrap());
+    }
+    s.execute("mesh.select", &json!({"ids": [inner[0]]})).unwrap();
+    let before = edit(&mut s);
+    assert!(s.execute("mesh.bridge", &json!({})).is_err(), "one face has nothing to join to");
+    assert_eq!(edit(&mut s)["faces"], before["faces"], "a refused bridge changes nothing");
+
+    s.execute("mesh.select", &json!({"ids": inner})).unwrap();
+    s.execute("mesh.bridge", &json!({})).unwrap();
+    let after = edit(&mut s);
+    assert_eq!(after["faces"].as_u64(), before["faces"].as_u64().map(|n| n - 2 + 4), "two faces became a four-walled tunnel");
+    assert!(after["selected"].as_array().is_some_and(|ids| ids.len() == 4), "the tunnel's walls are selected");
+    assert_eq!(after["vertices"], before["vertices"], "the tunnel reuses the faces' corners");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(edit(&mut s)["faces"], before["faces"]);
+}
