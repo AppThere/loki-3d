@@ -2,15 +2,17 @@
 //! displace, weld, decimate and armature.
 //!
 //! The stack is a list of [`Modifier`]s that [`evaluate`] runs in turn over a mesh's own polygons, leaving the
-//! polygons as they are: what the views draw and the exports write is the result. Mirror, array and subdivision are
-//! written so far; the others come later in phase 2 of the plan. [`subdivide`] smooths a polygon cage with
+//! polygons as they are: what the views draw and the exports write is the result. Mirror, array, subdivision and
+//! solidify are written so far; the others come later in phase 2 of the plan. [`subdivide`] smooths a polygon cage with
 //! Catmull-Clark through Pixar's OpenSubdiv, which the subdivision modifier runs, and [`smooth_cube`] makes the cage
 //! everyone starts from.
 
 use glam::Vec3;
 use l3d_mesh::TriMesh;
 pub use l3d_opensubdiv::{Crease, MAX_LEVEL as MAX_SUBDIVISION_LEVEL};
-pub use stack::{Array, MAX_ARRAY_COUNT, MAX_MODIFIERS, Mirror, Modifier, ModifierKind, Subdivision, array, evaluate, mirror, subdivision};
+pub use stack::{
+    Array, MAX_ARRAY_COUNT, MAX_MODIFIERS, Mirror, Modifier, ModifierKind, Solidify, Subdivision, array, evaluate, mirror, solidify, subdivision,
+};
 
 mod stack;
 

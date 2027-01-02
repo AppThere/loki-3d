@@ -213,3 +213,47 @@ fn a_mirrored_half_box_subdivides_as_one_smooth_piece() {
     let apart = evaluate(&half_box(), &[d]).unwrap();
     assert!(!closed(&apart), "the half box alone stays open");
 }
+
+fn z_range(mesh: &l3d_mesh::EditMesh) -> (f32, f32) {
+    mesh.verts().filter_map(|v| mesh.position(v)).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p.z), hi.max(p.z)))
+}
+
+#[test]
+fn solidifying_a_square_makes_a_closed_slab_behind_it_that_faces_out() {
+    let mut d = Modifier::new("solidify").unwrap();
+    d.set(&serde_json::json!({"thickness": 0.2})).unwrap();
+    let slab = evaluate(&square(), std::slice::from_ref(&d)).unwrap();
+    slab.validate().unwrap();
+    assert_eq!((slab.vert_count(), slab.face_count()), (8, 6), "two squares and a rim of four");
+    assert!(closed(&slab), "the rim closes the open edges");
+    let (lo, hi) = z_range(&slab);
+    assert!(hi.abs() < 1e-6 && lo < -0.1, "the square stays the outside and the shell grows behind it");
+    let centre = slab.verts().filter_map(|v| slab.position(v)).sum::<Vec3>() / slab.vert_count() as f32;
+    assert!(slab.faces().all(|f| slab.face_normal(f).unwrap().dot(slab.face_center(f).unwrap() - centre) > 0.0), "every face of the slab faces out");
+
+    d.set(&serde_json::json!({"offset": 1})).unwrap();
+    let (lo, hi) = z_range(&evaluate(&square(), std::slice::from_ref(&d)).unwrap());
+    assert!(lo.abs() < 1e-6 && hi > 0.1, "an offset of 1 grows the shell in front");
+
+    d.set(&serde_json::json!({"rim": false})).unwrap();
+    let open = evaluate(&square(), std::slice::from_ref(&d)).unwrap();
+    assert_eq!(open.face_count(), 2);
+    assert!(!closed(&open), "without a rim the two shells stay open");
+}
+
+#[test]
+fn solidifying_a_closed_box_adds_an_inner_shell_and_no_rim() {
+    let d = Modifier::new("solidify").unwrap();
+    let walls = evaluate(&cube_cage(), std::slice::from_ref(&d)).unwrap();
+    walls.validate().unwrap();
+    assert_eq!(walls.face_count(), 12, "the box and its inside, with nothing joining them");
+    assert!(closed(&walls));
+    assert!(farthest(&walls) <= farthest(&cube_cage()) + 1e-5, "the walls grow inward");
+
+    let mut d = d;
+    let before = d.clone();
+    assert!(d.set(&serde_json::json!({"thickness": 0.5, "offset": 2})).is_err());
+    assert!(d.set(&serde_json::json!({"rim": 1})).is_err());
+    assert_eq!(d, before);
+    assert_eq!(Modifier::from_json(&d.to_json()).unwrap(), d);
+}
