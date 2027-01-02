@@ -1122,3 +1122,77 @@ fn merging_by_distance_measures_in_the_world_and_refuses_when_nothing_is_near() 
     assert!(result["removed"].as_u64().is_some_and(|n| n > 0), "shrunk in the world, the corners are near enough");
     assert!(edit(&mut s)["vertices"].as_u64() < before["vertices"].as_u64());
 }
+
+#[test]
+fn a_mirror_modifier_changes_what_is_drawn_but_not_the_polygons_and_comes_back_with_the_project() {
+    let mut s = Session::new();
+    assert!(s.execute("modifier.add", &json!({"type": "mirror"})).is_err(), "nothing is selected");
+    s.execute("object.addCube", &json!({})).unwrap();
+    let cube = *s.selection.last().unwrap();
+    let triangles = |s: &Session| s.meshes[&cube].triangle_count();
+    let (drawn, faces) = (triangles(&s), s.polygons[&cube].face_count());
+    assert!(s.execute("modifier.remove", &json!({"index": 0})).is_err(), "the cube has no modifiers yet");
+    assert!(s.execute("modifier.add", &json!({"type": "a spell"})).is_err());
+
+    // The cube sits across the X plane, so its mirrored copy lies over it: twice the triangles, the same polygons.
+    let listed = s.execute("modifier.add", &json!({"type": "mirror"})).unwrap();
+    assert_eq!(listed["modifiers"][0]["type"], "mirror");
+    assert!(triangles(&s) > drawn, "the mirrored half is drawn");
+    assert_eq!(s.polygons[&cube].face_count(), faces, "the polygons stay the cage the stack runs over");
+    let objects = s.call("scene.objects", &json!({})).unwrap();
+    assert_eq!(objects[0]["modifiers"][0]["type"], "mirror");
+
+    // Settings change all or none; an unknown one leaves the modifier as it was.
+    assert!(s.execute("modifier.set", &json!({"index": 0, "settings": {"axes": [false, false, false], "colour": 1}})).is_err());
+    assert!(triangles(&s) > drawn);
+    s.execute("modifier.set", &json!({"index": 0, "settings": {"enabled": false}})).unwrap();
+    assert_eq!(triangles(&s), drawn, "a turned off modifier draws nothing of its own");
+    assert!(s.execute("modifier.apply", &json!({})).is_err(), "a turned off modifier has nothing to apply");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(triangles(&s) > drawn, "undo turns it back on");
+
+    // A second one below mirrors the result again, and moving it to the top changes nothing it draws.
+    s.execute("modifier.add", &json!({"type": "mirror", "settings": {"axes": [false, true, false]}})).unwrap();
+    let both = triangles(&s);
+    assert!(both > drawn * 2, "the second mirror runs over the first one's result");
+    s.execute("modifier.move", &json!({"index": 1, "to": 0})).unwrap();
+    assert_eq!(s.call("modifier.list", &json!({})).unwrap()["modifiers"][0]["axes"], json!([false, true, false]));
+    assert!(s.execute("modifier.apply", &json!({"index": 1})).is_err(), "only the top one applies");
+
+    // The project keeps the stack; the reopened cube draws the same and its polygons are still the cage.
+    let bytes = s.save_project().unwrap();
+    let mut opened = Session::new();
+    assert!(opened.open_project(&bytes).unwrap().is_empty());
+    assert_eq!(opened.meshes[&cube].triangle_count(), both);
+    assert_eq!(opened.polygons[&cube].face_count(), faces);
+    assert_eq!(opened.call("modifier.list", &json!({"id": cube.get()})).unwrap()["modifiers"].as_array().map(Vec::len), Some(2));
+
+    // Applying the top one bakes it into the polygons and leaves the other to run over them.
+    s.execute("modifier.apply", &json!({})).unwrap();
+    assert!(s.polygons[&cube].face_count() > faces, "the applied mirror's copy is now part of the polygons");
+    assert_eq!(triangles(&s), both, "applying doesn't change the finished shape");
+    assert_eq!(s.call("modifier.list", &json!({})).unwrap()["modifiers"].as_array().map(Vec::len), Some(1));
+    s.execute("modifier.remove", &json!({"index": 0})).unwrap();
+    assert!(!s.modifiers.contains_key(&cube), "an empty stack is dropped");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.polygons[&cube].face_count(), faces, "undo takes the apply back");
+    assert_eq!(triangles(&s), both);
+}
+
+#[test]
+fn an_edit_in_edit_mode_runs_the_stack_again() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    let cube = *s.selection.last().unwrap();
+    s.execute("modifier.add", &json!({"type": "mirror"})).unwrap();
+    let before = s.meshes[&cube].triangle_count();
+    s.execute("mode.edit", &json!({})).unwrap();
+    s.execute("mesh.selectFaces", &json!({})).unwrap();
+    let face = s.call("mesh.elements", &json!({})).unwrap()["elements"][0]["id"].clone();
+    s.execute("mesh.select", &json!({"ids": [face]})).unwrap();
+    s.execute("mesh.extrude", &json!({"distance": 0.5})).unwrap();
+    let cage = s.polygons[&cube].face_count();
+    assert!(s.meshes[&cube].triangle_count() >= before + 2 * 2 * 4, "both the extrusion and its mirror are drawn");
+    assert!(edit(&mut s)["faces"].as_u64() == u64::try_from(cage).ok(), "Edit mode shows the cage, not the mirror");
+}

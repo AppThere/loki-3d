@@ -32,7 +32,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.appthere.loki.kit.CanvasWorkspace
 import com.appthere.loki.kit.Chord
-import com.appthere.loki.kit.chordOf
 import com.appthere.loki.kit.CraftTheme
 import com.appthere.loki.kit.DockPanel
 import com.appthere.loki.kit.DocumentTab
@@ -40,6 +39,7 @@ import com.appthere.loki.kit.EngineTransport
 import com.appthere.loki.kit.RailTool
 import com.appthere.loki.kit.StatusBar
 import com.appthere.loki.kit.ToolRail
+import com.appthere.loki.kit.chordOf
 import com.appthere.loki.kit.craftTypography
 import com.appthere.loki.kit.isShortcutChord
 import com.appthere.loki.kit.parseShortcuts
@@ -55,12 +55,12 @@ import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Maximize
-import com.composables.icons.lucide.Move
 import com.composables.icons.lucide.MousePointer2
+import com.composables.icons.lucide.Move
 import com.composables.icons.lucide.PenLine
 import com.composables.icons.lucide.PersonStanding
-import com.composables.icons.lucide.Redo2
 import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.Redo2
 import com.composables.icons.lucide.Rotate3d
 import com.composables.icons.lucide.Scaling
 import com.composables.icons.lucide.Scissors
@@ -73,10 +73,12 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.add
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 
 /**
  * The view's tools, each `view.tool` with its name: with move, turn or scale, the selection shows handles to drag.
@@ -151,15 +153,7 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                 runCatching {
                     c.execute(
                         command,
-                        buildJsonObject {
-                            params.forEach { (k, v) ->
-                                when (v) {
-                                    is Number -> put(k, v)
-                                    is List<*> -> putJsonArray(k) { v.filterIsInstance<Number>().forEach { add(it) } }
-                                    else -> put(k, v.toString())
-                                }
-                            }
-                        },
+                        paramsJson(params),
                     )
                     c.read()
                 }
@@ -450,4 +444,16 @@ private val WINDOW_SHORTCUTS = setOf("edit.undo", "edit.redo", "object.selectAll
 private fun oneDecimal(v: Double): String {
     val tenths = (v * 10).roundToInt()
     return "${tenths / 10}.${kotlin.math.abs(tenths % 10)}"
+}
+
+/** A command's params as JSON: numbers, yes or no, lists and maps of those, and anything else as text. */
+internal fun paramsJson(params: Map<String, Any>): JsonObject = buildJsonObject { params.forEach { (k, v) -> put(k, jsonOf(v)) } }
+
+private fun jsonOf(v: Any?): JsonElement = when (v) {
+    null -> JsonNull
+    is Number -> JsonPrimitive(v)
+    is Boolean -> JsonPrimitive(v)
+    is List<*> -> JsonArray(v.map(::jsonOf))
+    is Map<*, *> -> JsonObject(v.entries.associate { (k, value) -> k.toString() to jsonOf(value) })
+    else -> JsonPrimitive(v.toString())
 }

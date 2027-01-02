@@ -37,6 +37,20 @@ data class SceneObject(
     val translation: List<Double> = listOf(0.0, 0.0, 0.0),
     val rotation: List<Double> = listOf(0.0, 0.0, 0.0),
     val scale: List<Double> = listOf(1.0, 1.0, 1.0),
+    /** The mesh's modifier stack, top to bottom; each runs over the result of the ones above it. */
+    val modifiers: List<MeshModifier> = emptyList(),
+)
+
+/**
+ * One modifier of a mesh's stack, as `modifier.list` gives it. A mirror copies the mesh across the planes through
+ * its origin that [axes] turns on (X, Y, Z), joining the halves where they meet when [merge] is on.
+ */
+data class MeshModifier(
+    val type: String,
+    val name: String,
+    val enabled: Boolean = true,
+    val axes: List<Boolean> = listOf(true, false, false),
+    val merge: Boolean = true,
 )
 
 /** What `viewport.stats` says about a 3D view. */
@@ -94,6 +108,7 @@ class SceneClient(transport: EngineTransport) : EngineClient(transport) {
                 translation = t?.get("translation").vec3(0.0),
                 rotation = t?.get("rotation").vec3(0.0),
                 scale = t?.get("scale").vec3(1.0),
+                modifiers = (obj["modifiers"] as? JsonArray).orEmpty().mapNotNull { it.modifier() },
             )
         }
         val disabled = (commandState() as? JsonObject)?.get("disabled")?.let { it as? JsonObject }.orEmpty()
@@ -154,6 +169,18 @@ private fun JsonElement?.double(): Double = (this as? JsonPrimitive)?.doubleOrNu
 private fun JsonElement?.vec3(fill: Double): List<Double> {
     val v = (this as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull }
     return if (v != null && v.size == 3 && v.all { it != null && it.isFinite() }) v.map { it ?: fill } else listOf(fill, fill, fill)
+}
+
+private fun JsonElement.modifier(): MeshModifier? {
+    val m = this as? JsonObject ?: return null
+    val axes = (m["axes"] as? JsonArray)?.map { (it as? JsonPrimitive)?.booleanOrNull ?: false }
+    return MeshModifier(
+        type = m["type"].text().ifEmpty { return null },
+        name = m["name"].text(),
+        enabled = m["enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+        axes = axes?.takeIf { it.size == 3 } ?: listOf(false, false, false),
+        merge = m["merge"]?.jsonPrimitive?.booleanOrNull ?: false,
+    )
 }
 
 private fun JsonElement?.texts(): List<String> = (this as? JsonArray).orEmpty().map { it.text() }

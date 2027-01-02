@@ -23,6 +23,11 @@
 //!   `u32` version (1), then `u32` counts of points, faces and corners, each point as three `f32`s, each face's number
 //!   of corners as a `u32`, and every face's corners in turn as `u32` indices into the points. Its `mesh` is those
 //!   polygons cut into triangles, so a reader that doesn't know `polygons` still shows the shape.
+//! * A mesh object with a modifier stack lists it under `modifiers`, first to last, each as
+//!   `{"type", "name", "enabled", …settings}` (for example `{"type": "mirror", "name": "Mirror", "enabled": true,
+//!   "axes": [true, false, false], "merge": true, "distance": 0.001}`). The stack runs over its `polygons`, and its
+//!   `mesh` is the result, so a reader that doesn't know `modifiers` still shows the finished shape. This file only
+//!   carries the stack; the engine reads each entry.
 //!
 //! The format is versioned from the first file. A reader refuses a version newer than it knows, and keys it doesn't
 //! know are left alone, so a newer version can add them. A damaged part is left out with a warning rather than
@@ -71,6 +76,8 @@ pub struct ProjectObject {
     /// The same geometry as polygons, for a mesh made or edited as polygons; its `mesh` is then these cut into
     /// triangles.
     pub polygons: Option<Arc<EditMesh>>,
+    /// The modifier stack that runs over `polygons`, first to last, each as JSON; empty for none.
+    pub modifiers: Vec<Value>,
 }
 
 /// A document as a project file holds it.
@@ -127,6 +134,11 @@ pub fn write(objects: &[ProjectObject], last_id: u64, carried: &Carried, generat
             "mesh": mesh,
             "polygons": polygons,
         }));
+        if !o.modifiers.is_empty()
+            && let Some(Value::Object(fields)) = listed.last_mut()
+        {
+            fields.insert("modifiers".to_owned(), Value::Array(o.modifiers.clone()));
+        }
     }
     let document = json!({
         "format": EXTENSION,
@@ -233,7 +245,15 @@ pub fn read(bytes: &[u8]) -> Result<(Project, Vec<String>), String> {
             _ => None,
         };
         let parent = o.get("parent").and_then(Value::as_u64).map(Id::from_raw);
-        objects.push(ProjectObject { id, name, kind, parent, transform, source, mesh, polygons });
+        let modifiers = match (&polygons, o.get("modifiers")) {
+            (_, None | Some(Value::Null)) => Vec::new(),
+            (Some(_), Some(Value::Array(stack))) => stack.iter().filter(|m| m.is_object()).cloned().collect(),
+            _ => {
+                warnings.push(format!("{name}'s modifiers couldn't be read, so it was read as its finished shape"));
+                Vec::new()
+            }
+        };
+        objects.push(ProjectObject { id, name, kind, parent, transform, source, mesh, polygons, modifiers });
     }
     // A parent that isn't in the file, or one that would make a loop, is dropped.
     let ids: HashSet<Id> = objects.iter().map(|o| o.id).collect();

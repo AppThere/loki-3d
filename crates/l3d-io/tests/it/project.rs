@@ -20,6 +20,7 @@ fn object(id: u64, name: &str, parent: Option<u64>, transform: Transform, mesh: 
         source: None,
         mesh: mesh.map(Arc::new),
         polygons: None,
+        modifiers: Vec::new(),
     }
 }
 
@@ -99,6 +100,7 @@ fn a_project_opened_from_a_rigged_gltf_still_writes_its_skin() {
             source: Some(o.source),
             mesh: o.mesh.clone().map(Arc::new),
             polygons: None,
+            modifiers: Vec::new(),
         })
         .collect();
     let bytes = write(&objects, objects.len() as u64, &original.carried, "test").unwrap();
@@ -195,4 +197,24 @@ fn damaged_polygons_fall_back_to_the_triangles() {
     assert!(project.objects[0].polygons.is_none());
     assert!(project.objects[0].mesh.is_some(), "the triangles should still be there");
     assert!(warnings.iter().any(|w| w.contains("Box") && w.contains("polygons")), "{warnings:?}");
+}
+
+#[test]
+fn a_modifier_stack_comes_back_in_order_and_a_damaged_one_is_left_out_with_a_warning() {
+    let cube = l3d_mesh::shapes::cube(2.0).unwrap();
+    let (triangles, _) = cube.to_tri_mesh();
+    let mut box_ = object(1, "Box", None, Transform::IDENTITY, Some(triangles));
+    box_.polygons = Some(Arc::new(cube));
+    box_.modifiers = vec![serde_json::json!({"type": "mirror", "name": "First"}), serde_json::json!({"type": "later", "name": "Second", "count": 3})];
+    let bytes = write(&[box_], 1, &Carried::default(), "test").unwrap();
+    let (project, warnings) = read(&bytes).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let names: Vec<&str> = project.objects[0].modifiers.iter().filter_map(|m| m["name"].as_str()).collect();
+    assert_eq!(names, ["First", "Second"], "the stack keeps its order, and a type this build doesn't know is carried");
+
+    let damaged = with_document(&bytes, |doc| doc["objects"][0]["modifiers"] = Value::from("nonsense")).unwrap();
+    let (project, warnings) = read(&damaged).unwrap();
+    assert!(project.objects[0].modifiers.is_empty());
+    assert!(project.objects[0].polygons.is_some(), "the rest of the object still reads");
+    assert!(warnings.iter().any(|w| w.contains("Box") && w.contains("modifiers")), "{warnings:?}");
 }

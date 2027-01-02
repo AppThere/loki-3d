@@ -551,6 +551,7 @@ dependencies = [
  "glam",
  "l3d-mesh",
  "l3d-opensubdiv",
+ "serde_json",
 ]
 
 [[package]]
