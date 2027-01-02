@@ -93,3 +93,75 @@ fn a_modifier_reads_back_as_it_was_written_and_refuses_bad_settings_whole() {
     assert!(Modifier::new("teapot").is_err());
     assert!(Modifier::from_json(&serde_json::json!({"name": "no type"})).is_err());
 }
+
+/// One square face, a unit wide, from the origin along +X and +Y.
+fn square() -> l3d_mesh::EditMesh {
+    let points = [Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y];
+    l3d_mesh::EditMesh::from_polygons(&points, &[vec![0, 1, 2, 3]]).unwrap()
+}
+
+fn width(mesh: &l3d_mesh::EditMesh) -> f32 {
+    let xs: Vec<f32> = mesh.verts().filter_map(|v| mesh.position(v)).map(|p| p.x).collect();
+    xs.iter().copied().fold(f32::NEG_INFINITY, f32::max) - xs.iter().copied().fold(f32::INFINITY, f32::min)
+}
+
+#[test]
+fn an_array_lines_copies_up_side_by_side_and_merging_joins_them_into_one_strip() {
+    let mut a = Modifier::new("array").unwrap();
+    a.set(&serde_json::json!({"count": 3})).unwrap();
+    let apart = evaluate(&square(), std::slice::from_ref(&a)).unwrap();
+    apart.validate().unwrap();
+    assert_eq!((apart.vert_count(), apart.face_count()), (12, 3), "three copies, each with its own corners");
+    assert!(width(&apart) > width(&square()) * 2.5, "each copy sits past the one before");
+    assert!(apart.edges().all(|e| apart.edge_faces(e).len() == 1), "copies that touch stay apart without merging");
+
+    a.set(&serde_json::json!({"merge": true})).unwrap();
+    let strip = evaluate(&square(), std::slice::from_ref(&a)).unwrap();
+    strip.validate().unwrap();
+    assert_eq!(strip.face_count(), 3);
+    assert!(strip.vert_count() < apart.vert_count(), "touching corners are shared");
+    assert_eq!(strip.edges().filter(|e| strip.edge_faces(*e).len() == 2).count(), 2, "neighbouring copies share an edge");
+
+    // Copies that land on each other join into one: every face they share is kept once.
+    a.set(&serde_json::json!({"relative": [0, 0, 0]})).unwrap();
+    let stacked = evaluate(&square(), &[a.clone()]).unwrap();
+    assert_eq!((stacked.vert_count(), stacked.face_count()), (4, 1));
+
+    a.set(&serde_json::json!({"count": 1, "relative": [1, 0, 0], "constant": [0.5, 0, 0]})).unwrap();
+    assert_eq!(evaluate(&square(), &[a]).unwrap().face_count(), 1, "a count of one is the mesh alone");
+}
+
+#[test]
+fn the_order_of_a_stack_changes_its_result_and_bad_array_settings_are_refused() {
+    let mut array = Modifier::new("array").unwrap();
+    array.set(&serde_json::json!({"count": 2, "relative": [0, 0, 0], "constant": [2, 0, 0]})).unwrap();
+    let mirror = Modifier::new("mirror").unwrap();
+    // Mirrored, then repeated: two mirrored pairs. Repeated, then mirrored: the pair's mirror lands beside it.
+    let a = evaluate(&square(), &[mirror.clone(), array.clone()]).unwrap();
+    let b = evaluate(&square(), &[array.clone(), mirror]).unwrap();
+    assert_eq!(a.face_count(), 4);
+    assert_eq!(b.face_count(), 4);
+    assert!(width(&a) < width(&b), "the array runs over what the mirror made, so the order shows");
+
+    let before = array.clone();
+    for bad in [
+        serde_json::json!({"count": 0}),
+        serde_json::json!({"count": MAX_ARRAY_COUNT + 1}),
+        serde_json::json!({"count": 2.5}),
+        serde_json::json!({"relative": [1, 0]}),
+        serde_json::json!({"constant": [1, "far", 0]}),
+        serde_json::json!({"axes": [true, false, false]}),
+    ] {
+        assert!(array.set(&bad).is_err(), "{bad} is refused");
+    }
+    assert_eq!(array, before);
+    assert_eq!(Modifier::from_json(&array.to_json()).unwrap(), array);
+}
+
+#[test]
+fn an_array_too_large_to_make_is_refused() {
+    let grid = l3d_mesh::EditMesh::from_polygons(&(0..5000).map(|i| Vec3::new(i as f32, 0.0, 0.0)).collect::<Vec<_>>(), &[]).unwrap();
+    let mut a = Modifier::new("array").unwrap();
+    a.set(&serde_json::json!({"count": MAX_ARRAY_COUNT})).unwrap();
+    assert!(a.apply(&grid).is_err(), "five million vertices is more than an array makes");
+}
