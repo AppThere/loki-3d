@@ -46,7 +46,8 @@ data class SceneObject(
  * its origin that [axes] turns on (X, Y, Z). An array repeats it [count] times, each copy shifted by [relative] times
  * the mesh's size plus [constant]. [merge] joins the pieces where they meet. A subdivision smooths it [level] times.
  * A solidify gives it a [thickness]; [offset] from -1 to 1 says which side of the surface the shell grows on, and [rim]
- * closes its open edges.
+ * closes its open edges. A boolean cuts
+ * the mesh [objectId] out of it, joins it or keeps what both fill, as [operation] says.
  */
 data class MeshModifier(
     val type: String,
@@ -61,6 +62,8 @@ data class MeshModifier(
     val thickness: Double = 0.0,
     val offset: Double = -1.0,
     val rim: Boolean = true,
+    val operation: String = "difference",
+    val objectId: Long? = null,
 )
 
 /** What `viewport.stats` says about a 3D view. */
@@ -197,6 +200,8 @@ private fun JsonElement.modifier(): MeshModifier? {
         thickness = m["thickness"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
         offset = m["offset"]?.jsonPrimitive?.doubleOrNull ?: -1.0,
         rim = m["rim"]?.jsonPrimitive?.booleanOrNull ?: false,
+        operation = m["operation"].text().ifEmpty { "difference" },
+        objectId = (m["object"] as? JsonPrimitive)?.longOrNull,
     )
 }
 

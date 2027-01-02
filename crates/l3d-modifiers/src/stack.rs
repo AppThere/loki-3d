@@ -1,5 +1,6 @@
 //! The modifier stack: what each modifier is, how it reads and writes as JSON, and how the stack runs.
 
+use crate::boolean::{Operation, boolean_solids};
 use glam::Vec3;
 use l3d_mesh::EditMesh;
 use serde_json::{Map, Value, json};
@@ -23,7 +24,22 @@ pub enum ModifierKind {
     Array(Array),
     Subdivision(Subdivision),
     Solidify(Solidify),
+    Boolean(Boolean),
 }
+
+/// Boolean: cuts another object out of the mesh, joins the two, or keeps only the space they share. The other object
+/// is named by its id, and the stack is given its surface when it runs; with no object, or one that is gone, the
+/// modifier changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Boolean {
+    pub operation: Operation,
+    /// The id of the object the mesh is cut with or joined to.
+    pub object: Option<u64>,
+}
+
+/// The surfaces of the objects a stack's boolean modifiers name, as triangles placed in the mesh's own space, or none
+/// for an object that isn't there to use.
+pub type Operands<'a> = &'a dyn Fn(u64) -> Option<Vec<[Vec3; 3]>>;
 
 /// Solidify: gives a surface a thickness, adding a second shell behind it and, where the surface has open edges, a
 /// rim that joins the two shells.
@@ -114,13 +130,17 @@ impl Modifier {
             "array" => ModifierKind::Array(Array::default()),
             "subdivision" => ModifierKind::Subdivision(Subdivision::default()),
             "solidify" => ModifierKind::Solidify(Solidify::default()),
-            other => return Err(format!("there is no {other:?} modifier; the modifiers so far: mirror, array, subdivision, solidify")),
+            "boolean" => ModifierKind::Boolean(Boolean::default()),
+            other => {
+                return Err(format!("there is no {other:?} modifier; the modifiers so far: mirror, array, subdivision, solidify, boolean"));
+            }
         };
         let name = match kind {
             ModifierKind::Mirror(_) => "Mirror",
             ModifierKind::Array(_) => "Array",
             ModifierKind::Subdivision(_) => "Subdivision",
             ModifierKind::Solidify(_) => "Solidify",
+            ModifierKind::Boolean(_) => "Boolean",
         };
         Ok(Self { name: name.to_owned(), enabled: true, kind })
     }
@@ -132,6 +152,7 @@ impl Modifier {
             ModifierKind::Array(_) => "array",
             ModifierKind::Subdivision(_) => "subdivision",
             ModifierKind::Solidify(_) => "solidify",
+            ModifierKind::Boolean(_) => "boolean",
         }
     }
 
@@ -145,6 +166,7 @@ impl Modifier {
             }
             ModifierKind::Subdivision(d) => json!({"level": d.level}),
             ModifierKind::Solidify(d) => json!({"thickness": d.thickness, "offset": d.offset, "rim": d.rim}),
+            ModifierKind::Boolean(b) => json!({"operation": b.operation.name(), "object": b.object}),
         };
         if let (Some(fields), Value::Object(settings)) = (out.as_object_mut(), settings) {
             fields.extend(settings);
@@ -214,6 +236,16 @@ impl Modifier {
                     d.offset = value.as_f64().filter(|o| (-1.0..=1.0).contains(o)).ok_or("offset must be a number from -1 to 1")? as f32;
                 }
                 ("rim", ModifierKind::Solidify(d)) => d.rim = value.as_bool().ok_or("rim must be true or false")?,
+                ("operation", ModifierKind::Boolean(b)) => {
+                    b.operation =
+                        value.as_str().and_then(Operation::from_name).ok_or("operation must be \"difference\", \"union\" or \"intersect\"")?;
+                }
+                ("object", ModifierKind::Boolean(b)) => {
+                    b.object = match value {
+                        Value::Null => None,
+                        v => Some(v.as_u64().filter(|id| *id > 0).ok_or("object must be an object's id, or null for none")?),
+                    };
+                }
                 ("relative", ModifierKind::Array(a)) => a.relative = vec3(value, "relative")?,
                 ("constant", ModifierKind::Array(a)) => a.constant = vec3(value, "constant")?,
                 ("type", _) => return Err("a modifier's type can't change; remove it and add another".to_owned()),
@@ -224,9 +256,18 @@ impl Modifier {
         Ok(())
     }
 
-    /// Runs this one modifier over `mesh`.
+    /// Runs this one modifier over `mesh`, with no other objects to use, so a boolean changes nothing.
     pub fn apply(&self, mesh: &EditMesh) -> Result<EditMesh, String> {
+        self.apply_with(mesh, &|_| None)
+    }
+
+    /// Runs this one modifier over `mesh`, a boolean using the object `operands` gives it.
+    pub fn apply_with(&self, mesh: &EditMesh, operands: Operands) -> Result<EditMesh, String> {
         match &self.kind {
+            ModifierKind::Boolean(b) => match b.object.and_then(operands) {
+                Some(other) => boolean_solids(mesh, &other, b.operation),
+                None => Ok(mesh.clone()),
+            },
             ModifierKind::Mirror(m) => mirror(mesh, m),
             ModifierKind::Array(a) => array(mesh, a),
             ModifierKind::Subdivision(d) => subdivision(mesh, d),
@@ -235,12 +276,30 @@ impl Modifier {
     }
 }
 
+/// The ids of the objects the stack's boolean modifiers that are on use, in order, each once.
+pub fn operands(stack: &[Modifier]) -> Vec<u64> {
+    let mut out = Vec::new();
+    for m in stack.iter().filter(|m| m.enabled) {
+        if let ModifierKind::Boolean(Boolean { object: Some(id), .. }) = m.kind
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+    }
+    out
+}
+
 /// Runs the stack over `base` from the first modifier to the last, skipping those that are off, and answers the
 /// result. `base` itself is left alone.
 pub fn evaluate(base: &EditMesh, stack: &[Modifier]) -> Result<EditMesh, String> {
+    evaluate_with(base, stack, &|_| None)
+}
+
+/// Runs the stack like [`evaluate`], its boolean modifiers using the objects `operands` gives them.
+pub fn evaluate_with(base: &EditMesh, stack: &[Modifier], operands: Operands) -> Result<EditMesh, String> {
     let mut mesh = base.clone();
     for m in stack.iter().filter(|m| m.enabled) {
-        mesh = m.apply(&mesh).map_err(|e| format!("the {} modifier {:?} couldn't run: {e}", m.type_name(), m.name))?;
+        mesh = m.apply_with(&mesh, operands).map_err(|e| format!("the {} modifier {:?} couldn't run: {e}", m.type_name(), m.name))?;
     }
     Ok(mesh)
 }

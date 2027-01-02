@@ -52,7 +52,9 @@ draws straight onto a window surface of its own.
   Array repeats the mesh a number of times, each copy shifted by a share of the mesh's size and a further distance,
   and can join copies where their vertices meet, for rails, stairs and chains. Subdivision smooths the mesh with
   Catmull-Clark through OpenSubdiv, up to six times, so a rough cage draws as a rounded shape. Solidify gives a surface a
-  thickness, growing a second shell inward, outward or both ways and closing the open edges with a rim. Applying the top modifier makes its result the mesh's own polygons. A project keeps each stack. It also holds the view's gestures, so every platform moves the camera the same way:
+  thickness, growing a second shell inward, outward or both ways and closing the open edges with a rim. Boolean cuts another
+  mesh object out of the mesh, joins the two or keeps only the space they share, and follows that object as it moves
+  or changes shape. Applying the top modifier makes its result the mesh's own polygons. A project keeps each stack. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;
   `view.pick` does the same for a point given by number. Selected meshes are tinted and their bounds outlined, and

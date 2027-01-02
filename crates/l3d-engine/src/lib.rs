@@ -134,6 +134,9 @@ pub struct Session {
     /// The modifier stack of each mesh object that has one, which runs over its entry in `polygons` to make its entry
     /// in `meshes`.
     modifiers: HashMap<Id, Arc<Vec<Modifier>>>,
+    /// What each stack with boolean modifiers last ran with, so it runs again when an object it uses moves or
+    /// changes shape.
+    boolean_inputs: HashMap<Id, Vec<stack::BooleanInput>>,
     /// The file the document was opened from, for what the scene doesn't hold yet (materials, skins, morph targets).
     file: Carried,
     /// Which of that file's objects each scene object came from.
@@ -177,6 +180,7 @@ impl Session {
             meshes: HashMap::new(),
             polygons: HashMap::new(),
             modifiers: HashMap::new(),
+            boolean_inputs: HashMap::new(),
             file: Carried::default(),
             sources: HashMap::new(),
             selection: Vec::new(),
@@ -246,6 +250,11 @@ impl Session {
             if let Err(why) = self.run_stack(id) {
                 warnings.push(why);
             }
+        }
+        // Stacks that use other objects run again once those objects' own stacks have run.
+        self.boolean_inputs.clear();
+        if let Err(why) = self.refresh_booleans() {
+            warnings.push(why);
         }
         self.selection.clear();
         self.settle_edit();
@@ -430,6 +439,13 @@ impl Session {
                 return Err(e);
             }
         };
+        // A mesh cut by an object that this command moved or reshaped follows it.
+        if let Some(before) = &before
+            && let Err(e) = self.refresh_booleans()
+        {
+            self.restore(before.clone());
+            return Err(e);
+        }
         if let (Some(label), Some(before)) = (spec.undo, before) {
             self.history.record(label, before);
         }
