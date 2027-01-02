@@ -37,6 +37,7 @@ fn sphere_scene() -> RenderScene {
         meshes: vec![MeshInstance { id: 1, mesh, model: Mat4::IDENTITY, selected: false, carrier: None }],
         empties: Vec::new(),
         active: None,
+        edit: None,
     }
 }
 
@@ -136,7 +137,7 @@ fn a_click_picks_the_nearest_object_under_it_and_nothing_beside_it() {
         carrier: None,
     };
     // The far sphere is listed first, so the pick has to compare distances rather than take the first it meets.
-    let scene = RenderScene { meshes: vec![at(-3.0, 1), at(0.0, 2)], empties: Vec::new(), active: None };
+    let scene = RenderScene { meshes: vec![at(-3.0, 1), at(0.0, 2)], empties: Vec::new(), active: None, edit: None };
     assert_eq!(scene.pick(&camera, 200, 100, cx, cy, 8.0), Some(2));
     assert_eq!(scene.pick(&camera, 200, 100, 2.0, 2.0, 8.0), None);
 }
@@ -145,7 +146,7 @@ fn a_click_picks_the_nearest_object_under_it_and_nothing_beside_it() {
 fn a_click_near_an_empty_picks_it_unless_a_mesh_hides_it() {
     let (camera, cx, cy) = looking_down_z();
     let empty = |z: f32| EmptyInstance { id: 7, model: Mat4::from_translation(Vec3::new(0.0, 0.0, z)), selected: false, carrier: None };
-    let alone = RenderScene { meshes: Vec::new(), empties: vec![empty(0.0)], active: None };
+    let alone = RenderScene { meshes: Vec::new(), empties: vec![empty(0.0)], active: None, edit: None };
     assert_eq!(alone.pick(&camera, 200, 100, cx + 3.0, cy + 3.0, 8.0), Some(7));
     assert_eq!(alone.pick(&camera, 200, 100, cx + 60.0, cy, 8.0), None);
     let mesh = Arc::new(TriMesh::icosphere(1.0, 2).expect("sphere"));
@@ -153,6 +154,7 @@ fn a_click_near_an_empty_picks_it_unless_a_mesh_hides_it() {
         meshes: vec![MeshInstance { id: 1, mesh, model: Mat4::IDENTITY, selected: false, carrier: None }],
         empties: vec![empty(-3.0)],
         active: None,
+        edit: None,
     };
     assert_eq!(hidden.pick(&camera, 200, 100, cx, cy, 8.0), Some(1));
 }
@@ -238,6 +240,7 @@ fn an_edit_carries_children_with_the_selected_object_they_hang_from() {
         meshes: Vec::new(),
         empties: vec![empty(1, parent, Some(parent)), empty(2, child, Some(parent)), empty(3, Mat4::IDENTITY, None)],
         active: Some(parent),
+        edit: None,
     };
     let turned = scene.edited(&Edit::Rotate { axis: 1, degrees: 90.0 });
     let at = |s: &RenderScene, i: usize| s.empties[i].model.transform_point3(Vec3::ZERO);
@@ -314,4 +317,75 @@ fn see_through_shading_shows_what_is_behind_a_mesh() {
     let solid = moved(&mut renderer, Shading::Solid);
     let xray = moved(&mut renderer, Shading::XRay);
     assert!(xray > solid + 100, "the selected sphere behind shows through see-through faces ({xray}) and not solid ones ({solid})");
+}
+
+/// A cube of side 2 at the origin in Edit mode, picking `kind`, drawn from its own polygons.
+fn edited_cube(kind: l3d_mesh::ElementKind, selected: Vec<l3d_mesh::Element>) -> RenderScene {
+    let polygons = Arc::new(l3d_mesh::shapes::cube(2.0).expect("cube"));
+    let (mesh, _) = polygons.to_tri_mesh();
+    RenderScene {
+        meshes: vec![MeshInstance { id: 1, mesh: Arc::new(mesh), model: Mat4::IDENTITY, selected: false, carrier: None }],
+        empties: Vec::new(),
+        active: None,
+        edit: Some(crate::EditOverlay { mesh: polygons, model: Mat4::IDENTITY, kind, selected }),
+    }
+}
+
+/// Where a world point is drawn in the 200 × 100 view [`looking_down_z`] gives.
+fn on_screen(camera: &OrbitCamera, p: Vec3) -> Vec2 {
+    crate::pick::screen_projection(camera, 200, 100)(p).expect("in front of the camera")
+}
+
+#[test]
+fn edit_mode_picks_the_element_under_the_pointer_unless_a_face_hides_it() {
+    use l3d_mesh::{Element, ElementKind};
+    let (camera, cx, cy) = looking_down_z();
+    let centre = Vec2::new(cx, cy);
+    let corner = |scene: &RenderScene, e: Element| match e {
+        Element::Vertex(v) => scene.edit.as_ref().and_then(|edit| edit.mesh.position(v)),
+        _ => None,
+    };
+
+    let vertices = edited_cube(ElementKind::Vertex, Vec::new());
+    let front = on_screen(&camera, Vec3::new(1.0, 1.0, 1.0));
+    let picked = vertices.pick_element(&camera, 200, 100, front + Vec2::splat(2.0), 8.0, false).expect("a corner");
+    assert!(corner(&vertices, picked).is_some_and(|p| p.distance(Vec3::ONE) < 1e-4), "the nearest corner drawn there");
+    // A back corner is drawn inside the front face, which hides it until the view is see-through.
+    let back = on_screen(&camera, Vec3::new(1.0, 1.0, -1.0));
+    assert_eq!(vertices.pick_element(&camera, 200, 100, back, 4.0, false), None);
+    let seen = vertices.pick_element(&camera, 200, 100, back, 4.0, true).expect("seen through");
+    assert!(corner(&vertices, seen).is_some_and(|p| p.z < 0.0));
+    assert_eq!(vertices.pick_element(&camera, 200, 100, Vec2::new(2.0, 2.0), 8.0, true), None, "nothing near the view's corner");
+
+    let faces = edited_cube(ElementKind::Face, Vec::new());
+    let Some(Element::Face(face)) = faces.pick_element(&camera, 200, 100, centre, 8.0, false) else { panic!("no face under the middle") };
+    let normal = faces.edit.as_ref().and_then(|e| e.mesh.face_normal(face)).expect("normal");
+    assert!(normal.z > 0.9, "the face toward the camera, not the one behind it");
+
+    let edges = edited_cube(ElementKind::Edge, Vec::new());
+    let top = on_screen(&camera, Vec3::new(0.0, 1.0, 1.0));
+    let Some(Element::Edge(edge)) = edges.pick_element(&camera, 200, 100, top + Vec2::new(0.0, 1.0), 6.0, false) else { panic!("no edge") };
+    let ends = edges.edit.as_ref().and_then(|e| e.mesh.edge_verts(edge).map(|ends| ends.map(|v| e.mesh.position(v)))).expect("ends");
+    assert!(ends.iter().all(|p| p.is_some_and(|p| p.y > 0.0 && p.z > 0.0)), "the front top edge");
+}
+
+#[test]
+fn edit_mode_draws_a_selected_element_bigger_and_in_the_selection_colour() {
+    use l3d_mesh::{Element, ElementKind};
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = ViewRenderer::new(gpu);
+    let (camera, _, _) = looking_down_z();
+    let style = Style::default();
+    let overlay = Overlay { strokes: &[], scale: 1.0, gizmo: None };
+    let plain = edited_cube(ElementKind::Vertex, Vec::new());
+    let corner = plain.edit.as_ref().and_then(|e| e.mesh.verts().find(|v| e.mesh.position(*v) == Some(Vec3::ONE))).expect("corner");
+    let chosen = edited_cube(ElementKind::Vertex, vec![Element::Vertex(corner)]);
+    let before = draw(&mut renderer, 200, 100, &plain, &camera, &style, &overlay).expect("render");
+    let after = draw(&mut renderer, 200, 100, &chosen, &camera, &style, &overlay).expect("render");
+    let at = on_screen(&camera, Vec3::ONE);
+    let changed = |x: f32, y: f32| distance(pixel(&before, x as u32, y as u32), pixel(&after, x as u32, y as u32)) > 30;
+    // Three pixels out from the corner is past an unselected mark's edge and inside a selected one's.
+    assert!(changed(at.x + 3.0, at.y + 3.0), "the selected corner's mark is drawn bigger, in another colour");
+    let (cx, cy) = (100.0, 50.0);
+    assert!(!changed(cx, cy), "the middle of the face, away from the corner, is drawn as it was");
 }

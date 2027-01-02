@@ -13,7 +13,9 @@
 //! * Pen: orbits like a mouse, or draws pressure and tilt test strokes when the pen test is on (`view.penTest`).
 //! * A click (the primary button, a tap or a pen tap that goes down and up without moving) picks what is under it;
 //!   with Shift it adds to the selection. The view works out what was hit there and then, with the camera as it was,
-//!   and keeps it for the session, which owns the selection and takes it at the start of its next call.
+//!   and keeps it for the session, which owns the selection and takes it at the start of its next call. In Edit mode
+//!   it picks a vertex, edge or face of the edited mesh instead; one hidden behind a surface can't be picked unless
+//!   the view draws no faces or see-through ones.
 //! * With the move, turn or scale tool (`view.tool`), the active object shows handles. A drag that starts on one, by
 //!   mouse, finger or pen, changes the selection instead of the camera: the view shows the change as it goes, and on
 //!   release keeps it for the session, which makes it with the `object.move`, `object.rotate` or `object.scale`
@@ -31,6 +33,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
 use l3d_core::Vec2;
+use l3d_mesh::Element;
 use l3d_render::{
     Edit, Frame, Gizmo, Gpu, Handle, Image, OrbitCamera, Overlay, RenderScene, Screen, Shading, StrokePoint, Style, Tool, ViewRenderer, ViewSurface,
     wgpu,
@@ -185,11 +188,25 @@ pub(crate) struct Pick {
     pub(crate) extend: bool,
 }
 
+/// What a click in Edit mode picked, for the session to select.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ElementPick {
+    /// The element under the click; `None` for empty space.
+    pub(crate) element: Option<Element>,
+    /// Which edited mesh the element belongs to (the address of the view's copy), so a pick made on a mesh the
+    /// session has since changed is dropped.
+    pub(crate) mesh: usize,
+    /// Shift was held: add to the selection rather than replace it.
+    pub(crate) extend: bool,
+}
+
 /// What the view keeps for the session, which owns the document and the selection.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ViewAction {
     /// A click, to select what it picked.
     Pick(Pick),
+    /// A click in Edit mode, to select the element it picked.
+    PickElement(ElementPick),
     /// A finished handle drag, to make to the selection.
     Edit(Edit),
 }
@@ -363,7 +380,20 @@ impl ViewState {
         }
     }
 
+    /// The element of the edited mesh drawn at pixel `x`, `y`, with the address of the mesh it belongs to; `None`
+    /// outside Edit mode. Where the view draws no faces, or see-through ones, hidden elements can be picked too.
+    pub(crate) fn pick_element_at(&self, x: f32, y: f32) -> Option<(Option<Element>, usize)> {
+        let edit = self.scene.edit.as_ref()?;
+        let see_through = matches!(self.shading, Shading::Wireframe | Shading::XRay);
+        let element = self.scene.pick_element(&self.camera, self.width, self.height, Vec2::new(x, y), PICK_REACH * self.scale, see_through);
+        Some((element, Arc::as_ptr(&edit.mesh) as usize))
+    }
+
     fn click(&mut self, x: f32, y: f32, extend: bool) {
+        if let Some((element, mesh)) = self.pick_element_at(x, y) {
+            self.keep(ViewAction::PickElement(ElementPick { element, mesh, extend }));
+            return;
+        }
         let id = self.pick_at(x, y);
         self.keep(ViewAction::Pick(Pick { id, extend }));
     }

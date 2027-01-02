@@ -85,6 +85,13 @@ private val TOOLS = listOf(
     Triple("scale", "Scale", Lucide.Scaling),
 )
 
+/** What a click picks in Edit mode, each with the command that chooses it and its label. */
+private val ELEMENT_KINDS = listOf(
+    Triple("vertex", "mesh.selectVertices", "Vertices"),
+    Triple("edge", "mesh.selectEdges", "Edges"),
+    Triple("face", "mesh.selectFaces", "Faces"),
+)
+
 /** The shapes a model starts from, each an Add › Mesh command, with its label. They are made as polygons. */
 private val SHAPES = listOf(
     "object.addPlane" to "Plane",
@@ -106,7 +113,7 @@ private val SHADINGS = listOf(
     "xray" to "See-through",
 )
 
-/** The five modes, each a `mode.*` command in the engine. Only Object mode is built; the engine says why the rest are off. */
+/** The five modes, each a `mode.*` command in the engine. Object and Edit mode are built; the engine says why the rest are off. */
 private val MODES = listOf(
     RailTool("mode.object", "Object mode", "", Lucide.MousePointer2),
     RailTool("mode.edit", "Edit mode", "", Lucide.Shapes),
@@ -268,7 +275,7 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                 // Deletes the selection, picked in the view or the outliner.
                 IconButton(
                     onClick = { run("object.delete", done = tr("Deleted the selection.")) },
-                    enabled = client != null && state.objects.any { it.selected },
+                    enabled = client != null && state.objects.any { it.selected } && "object.delete" !in state.disabled,
                 ) {
                     Icon(Lucide.Trash2, contentDescription = tr("Delete object"), modifier = Modifier.size(18.dp))
                 }
@@ -276,7 +283,24 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
         },
         optionsBar = {
             Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                for ((name, label, icon) in TOOLS) {
+                // In Edit mode, what a click picks. The kind on is marked with a tick as well as by colour, and reads
+                // as selected to screen readers. The handles move objects, so their tools wait for Object mode.
+                if (state.mode == "edit") {
+                    for ((kind, command, label) in ELEMENT_KINDS) {
+                        val on = state.elementKind == kind
+                        TextButton(
+                            onClick = { run(command) },
+                            enabled = client != null && command !in state.disabled,
+                            modifier = Modifier.semantics { selected = on },
+                        ) {
+                            if (on) {
+                                Icon(Lucide.Check, contentDescription = null, modifier = Modifier.size(14.dp).padding(end = 2.dp))
+                            }
+                            Text(tr(label))
+                        }
+                    }
+                }
+                for ((name, label, icon) in TOOLS.takeIf { state.mode != "edit" }.orEmpty()) {
                     IconToggleButton(
                         checked = stats.tool == name,
                         onCheckedChange = { run("view.tool", mapOf("tool" to name)) },

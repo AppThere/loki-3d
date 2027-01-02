@@ -1,5 +1,5 @@
-// Loki 3D's viewport shaders: shaded meshes (solid or see-through) and their edges, lines (the ground grid, axes and empties) and the flat overlay drawn
-// over the scene in pixels (the pen test's strokes). Colours arrive linear; the target is sRGB.
+// Loki 3D's viewport shaders: shaded meshes (solid or see-through) and their edges, lines (the ground grid, axes and empties), Edit mode's marks and the
+// flat overlay drawn over the scene in pixels (the pen test's strokes). Colours arrive linear; the target is sRGB.
 
 struct Camera {
     view_proj: mat4x4<f32>,
@@ -102,6 +102,36 @@ fn overlay_vs(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>) -
     var out: LineOut;
     let ndc = vec2<f32>(position.x * camera.screen.z * 2.0 - 1.0, 1.0 - position.y * camera.screen.w * 2.0);
     out.position = vec4<f32>(ndc, 0.0, 1.0);
+    out.color = color;
+    return out;
+}
+
+// Edit mode's marks (vertices, face centres, edges and the tint on selected faces) are pulled toward the eye a little
+// further than edges, so they win over the faces they lie on without showing through faces in front of them.
+const MARK_PULL: f32 = 5e-5;
+
+// A corner of a mark: `position` in the world, pushed `offset` pixels across the screen. For a point, `other` is the
+// point itself and the offset is taken as it is; for a stroke of a line, `other` is the line's other end, and the
+// offset is taken as pixels across the line (x) and along it, away from the other end (y).
+@vertex
+fn mark_vs(@location(0) position: vec3<f32>, @location(1) other: vec3<f32>, @location(2) offset: vec2<f32>, @location(3) color: vec4<f32>) -> LineOut {
+    var clip = camera.view_proj * vec4<f32>(position, 1.0);
+    let far = camera.view_proj * vec4<f32>(other, 1.0);
+    let half = camera.screen.xy * 0.5;
+    var shift = offset;
+    if clip.w > 1e-6 && far.w > 1e-6 {
+        let d = (far.xy / far.w - clip.xy / clip.w) * half;
+        if dot(d, d) > 1e-8 {
+            let along = normalize(d);
+            let across = vec2<f32>(-along.y, along.x);
+            shift = across * offset.x - along * offset.y;
+        }
+    }
+    clip.x = clip.x + shift.x / half.x * clip.w;
+    clip.y = clip.y + shift.y / half.y * clip.w;
+    clip.z = clip.z - MARK_PULL * clip.w;
+    var out: LineOut;
+    out.position = clip;
     out.color = color;
     return out;
 }

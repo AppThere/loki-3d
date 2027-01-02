@@ -1,0 +1,194 @@
+//! Edit mode: the mesh object being edited, which of its vertices, edges or faces are selected, and the kind the
+//! pointer picks.
+//!
+//! Entering Edit mode opens the active mesh object's polygons. A mesh read from a file has only triangles, split
+//! wherever its normals or texture coordinates change, so it is opened with those splits joined, and the document
+//! keeps its triangles until a tool changes the mesh. Selecting elements, like selecting objects, is not a change to
+//! the document, so it makes no undo step.
+
+use std::sync::Arc;
+
+use l3d_core::{Id, ObjectKind};
+use l3d_mesh::{EditMesh, Element, ElementKind};
+use serde_json::{Value, json};
+
+use crate::{Mode, Session};
+
+/// The mesh object Edit mode is working on.
+#[derive(Clone, Debug)]
+pub(crate) struct EditState {
+    pub(crate) object: Id,
+    /// The object's polygons, shared with the document when it has them.
+    pub(crate) mesh: Arc<EditMesh>,
+    /// The selected elements, the active one last.
+    pub(crate) selected: Vec<Element>,
+}
+
+impl Session {
+    /// Why Edit mode can't start now, if it can't: it needs an active mesh object.
+    pub(crate) fn can_edit(&self) -> Result<(), String> {
+        let id = self.selection.last().ok_or("select a mesh object to edit it")?;
+        let is_mesh = self.scene.get(*id).is_some_and(|o| o.kind == ObjectKind::Mesh) && self.meshes.contains_key(id);
+        if is_mesh { Ok(()) } else { Err("only a mesh object can be edited".to_owned()) }
+    }
+
+    /// Enters Edit mode on the active object, keeping the element selection when it is already being edited.
+    pub(crate) fn enter_edit(&mut self) -> Result<Value, String> {
+        self.can_edit()?;
+        let id = *self.selection.last().ok_or("select a mesh object to edit it")?;
+        if self.edit.as_ref().is_none_or(|e| e.object != id) {
+            let mesh = match self.polygons.get(&id) {
+                Some(p) => Arc::clone(p),
+                None => {
+                    let triangles = self.meshes.get(&id).ok_or("only a mesh object can be edited")?;
+                    Arc::new(EditMesh::from_tri_mesh_welded(triangles)?.0)
+                }
+            };
+            self.edit = Some(EditState { object: id, mesh, selected: Vec::new() });
+        }
+        self.mode = Mode::Edit;
+        Ok(self.edit_json())
+    }
+
+    /// Keeps Edit mode in step with the document after a change: it ends when the edited object is gone or no longer
+    /// the active one, and follows the object's polygons when an undo or a tool replaced them, dropping selected
+    /// elements they no longer have.
+    pub(crate) fn settle_edit(&mut self) {
+        if self.mode != Mode::Edit {
+            self.edit = None;
+            return;
+        }
+        let Some(edit) = &mut self.edit else {
+            self.mode = Mode::Object;
+            return;
+        };
+        if self.selection.last() != Some(&edit.object) || !self.meshes.contains_key(&edit.object) {
+            self.edit = None;
+            self.mode = Mode::Object;
+            return;
+        }
+        if let Some(polygons) = self.polygons.get(&edit.object)
+            && !Arc::ptr_eq(polygons, &edit.mesh)
+        {
+            edit.mesh = Arc::clone(polygons);
+            let mesh = &edit.mesh;
+            edit.selected.retain(|e| mesh.contains(*e));
+        }
+    }
+
+    /// Why an Edit mode command can't run now, if it can't.
+    pub(crate) fn editing(&self) -> Result<&EditState, String> {
+        self.edit.as_ref().filter(|_| self.mode == Mode::Edit).ok_or_else(|| "this works in Edit mode".to_owned())
+    }
+
+    /// Picks which kind of element the pointer selects. The selection becomes what it covers of that kind, so the
+    /// same part of the mesh stays selected.
+    pub(crate) fn set_element_kind(&mut self, kind: ElementKind) -> Result<Value, String> {
+        self.element_kind = kind;
+        if let Some(edit) = &mut self.edit {
+            edit.selected = edit.mesh.cover(&edit.selected).of(kind);
+            edit.selected.sort_by_key(|e| e.number());
+        }
+        Ok(self.edit_json())
+    }
+
+    /// Selects `elements`, in place of the selection or, with `extend`, added to it (one already selected moves to
+    /// the end, becoming the active one).
+    pub(crate) fn select_elements(&mut self, elements: &[Element], extend: bool) {
+        let Some(edit) = &mut self.edit else { return };
+        if !extend {
+            edit.selected.clear();
+        }
+        for e in elements {
+            edit.selected.retain(|s| s != e);
+            edit.selected.push(*e);
+        }
+    }
+
+    /// Selects what a click in Edit mode picked, as a click on objects does: the element alone, or with `extend`
+    /// added (or taken out when it is already the active one). A click on empty space selects nothing, unless it
+    /// extends. A pick made on a mesh that has since been replaced is dropped.
+    pub(crate) fn apply_element_pick(&mut self, element: Option<Element>, mesh: usize, extend: bool) {
+        let Some(edit) = &mut self.edit else { return };
+        if Arc::as_ptr(&edit.mesh) as usize != mesh {
+            return;
+        }
+        match (element, extend) {
+            (Some(e), true) if edit.selected.last() == Some(&e) => edit.selected.retain(|s| *s != e),
+            (Some(e), extend) => {
+                if !extend {
+                    edit.selected.clear();
+                }
+                edit.selected.retain(|s| *s != e);
+                edit.selected.push(e);
+            }
+            (None, false) => edit.selected.clear(),
+            (None, true) => {}
+        }
+    }
+
+    /// Every element of the kind the pointer picks, or none.
+    pub(crate) fn select_all_elements(&mut self, all: bool) {
+        let kind = self.element_kind;
+        if let Some(edit) = &mut self.edit {
+            edit.selected = if all { edit.mesh.elements(kind) } else { Vec::new() };
+        }
+    }
+
+    /// The numbers in `ids` as elements of the kind the pointer picks, or which one the edited mesh doesn't have.
+    pub(crate) fn elements_by_number(&self, ids: &Value) -> Result<Vec<Element>, String> {
+        let edit = self.editing()?;
+        let kind = self.element_kind;
+        ids.as_array()
+            .ok_or("\"ids\" must be an array of element ids")?
+            .iter()
+            .map(|n| {
+                let n = n.as_u64().ok_or("each id must be a whole number")?;
+                edit.mesh.element(kind, n).ok_or_else(|| format!("the mesh has no {} {n}", kind.name()))
+            })
+            .collect()
+    }
+
+    /// `session.edit`: which object is being edited, the kind the pointer picks, the selected elements' ids (the
+    /// active one last) and how many of each kind the mesh has. `object` is null outside Edit mode.
+    pub(crate) fn edit_json(&self) -> Value {
+        let kind = self.element_kind.name();
+        match self.editing() {
+            Ok(edit) => json!({
+                "object": edit.object.get(),
+                "kind": kind,
+                "selected": edit.selected.iter().map(|e| e.number()).collect::<Vec<_>>(),
+                "active": edit.selected.last().map(|e| e.number()),
+                "vertices": edit.mesh.vert_count(),
+                "edges": edit.mesh.edge_count(),
+                "faces": edit.mesh.face_count(),
+            }),
+            Err(_) => json!({"object": null, "kind": kind, "selected": [], "active": null}),
+        }
+    }
+
+    /// `mesh.elements`: every element of the kind the pointer picks, with its id, where it is in the object's own
+    /// space (a vertex's place, an edge's middle, a face's centre) and whether it is selected.
+    pub(crate) fn elements_json(&self) -> Result<Value, String> {
+        let edit = self.editing()?;
+        let mesh = &edit.mesh;
+        let covered = mesh.cover(&edit.selected);
+        let kind = self.element_kind;
+        let elements: Vec<Value> = mesh
+            .elements(kind)
+            .into_iter()
+            .filter_map(|e| {
+                let at = match e {
+                    Element::Vertex(v) => mesh.position(v)?,
+                    Element::Edge(edge) => {
+                        let [a, b] = mesh.edge_verts(edge)?;
+                        (mesh.position(a)? + mesh.position(b)?) / 2.0
+                    }
+                    Element::Face(f) => mesh.face_center(f)?,
+                };
+                Some(json!({"id": e.number(), "position": at.to_array(), "selected": covered.contains(e)}))
+            })
+            .collect();
+        Ok(json!({"kind": kind.name(), "elements": elements}))
+    }
+}

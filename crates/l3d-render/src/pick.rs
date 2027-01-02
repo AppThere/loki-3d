@@ -1,8 +1,11 @@
 //! Which object is under a point of the view: a ray from the camera through the point, tested against every mesh's
 //! triangles, and the empties, which have no surface, found by how near their cross is drawn to the point.
+//!
+//! In Edit mode, which element of the edited mesh: the nearest vertex or edge drawn within reach of the point, or
+//! the face the ray meets first. Unless the view is see-through, an element a surface hides can't be picked.
 
 use glam::{Mat4, Vec2, Vec3};
-use l3d_mesh::TriMesh;
+use l3d_mesh::{Element, ElementKind, TriMesh};
 
 use crate::{OrbitCamera, RenderScene};
 
@@ -65,6 +68,86 @@ impl RenderScene {
             (Some((_, id)), _) => Some(id),
             (None, None) => None,
         }
+    }
+}
+
+impl RenderScene {
+    /// The element of the edited mesh drawn at pixel `at` of a view `width` by `height` pixels seen through
+    /// `camera`, of the kind Edit mode picks: the nearest vertex or edge drawn within `reach` pixels of the point, or
+    /// the face under it. With `see_through` false, elements hidden behind a surface are passed over. `None` outside
+    /// Edit mode, or where the point falls on nothing it can pick.
+    pub fn pick_element(&self, camera: &OrbitCamera, width: u32, height: u32, at: Vec2, reach: f32, see_through: bool) -> Option<Element> {
+        let edit = self.edit.as_ref()?;
+        let mesh = &edit.mesh;
+        let to_screen = screen_projection(camera, width, height);
+        let point = at;
+        // Whether nothing in the scene hides world point `p` from the camera.
+        let visible = |p: Vec3| {
+            if see_through {
+                return true;
+            }
+            let Some(at) = to_screen(p) else { return false };
+            let Some(ray) = Ray::through(camera, width, height, at.x, at.y) else { return false };
+            let depth = (p - ray.origin).dot(ray.direction);
+            let slack = 1e-4f32.max(depth.abs() * 1e-3);
+            self.nearest_surface(&ray).is_none_or(|t| t >= depth - slack)
+        };
+        match edit.kind {
+            ElementKind::Vertex => {
+                let mut near: Vec<(f32, Element, Vec3)> = mesh
+                    .verts()
+                    .filter_map(|v| {
+                        let world = edit.model.transform_point3(mesh.position(v)?);
+                        let gap = to_screen(world)?.distance(point);
+                        (gap <= reach).then_some((gap, Element::Vertex(v), world))
+                    })
+                    .collect();
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                near.into_iter().find(|(_, _, world)| visible(*world)).map(|(_, e, _)| e)
+            }
+            ElementKind::Edge => {
+                let mut near: Vec<(f32, Element, Vec3)> = mesh
+                    .edges()
+                    .filter_map(|e| {
+                        let [a, b] = mesh.edge_verts(e)?.map(|v| mesh.position(v).map(|p| edit.model.transform_point3(p)));
+                        let (a, b) = (a?, b?);
+                        let (sa, sb) = (to_screen(a)?, to_screen(b)?);
+                        let ab = sb - sa;
+                        let along = if ab.length_squared() > 0.0 { ((point - sa).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                        let gap = point.distance(sa + ab * along);
+                        (gap <= reach).then(|| (gap, Element::Edge(e), a.lerp(b, along)))
+                    })
+                    .collect();
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                near.into_iter().find(|(_, _, world)| visible(*world)).map(|(_, e, _)| e)
+            }
+            ElementKind::Face => {
+                let ray = Ray::through(camera, width, height, at.x, at.y)?;
+                let inverse = edit.model.inverse();
+                if !inverse.is_finite() {
+                    return None;
+                }
+                let (origin, direction) = (inverse.transform_point3(ray.origin), inverse.transform_vector3(ray.direction));
+                let (t, face) = mesh
+                    .faces()
+                    .filter_map(|f| {
+                        let t = mesh
+                            .face_triangles(f)
+                            .into_iter()
+                            .filter_map(|[a, b, c]| hit_triangle(origin, direction, a, b, c))
+                            .fold(None, |best: Option<f32>, t| Some(best.map_or(t, |b| b.min(t))))?;
+                        Some((t, f))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))?;
+                let slack = 1e-4f32.max(t.abs() * 1e-3);
+                (see_through || self.nearest_surface(&ray).is_none_or(|s| s >= t - slack)).then_some(Element::Face(face))
+            }
+        }
+    }
+
+    /// How far along `ray` it first meets any mesh in the scene.
+    fn nearest_surface(&self, ray: &Ray) -> Option<f32> {
+        self.meshes.iter().filter_map(|m| hit_mesh(&m.mesh, &m.model, ray)).fold(None, |best: Option<f32>, t| Some(best.map_or(t, |b| b.min(t))))
     }
 }
 

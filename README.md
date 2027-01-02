@@ -22,8 +22,13 @@ draws straight onto a window surface of its own.
   the window's Add mesh button lists), delete, select, move,
   rotate, scale, set a transform, rename, parent (keeping the object where it is in the world, unless asked not to),
   undo and redo, the five modes, and the view's commands (frame all, orbit, zoom, pan, pen test). Each command that
-  changes the document is one undo step, and one that fails changes nothing. Only Object mode is built; the others are refused with the reason,
-  so no tool pretends to work. It also holds the view's gestures, so every platform moves the camera the same way:
+  changes the document is one undo step, and one that fails changes nothing. Object mode and Edit mode's selecting
+  are built; the others are refused with the reason, so no tool pretends to work. In Edit mode a click picks a
+  vertex, edge or face of the active mesh (the buttons over the view, or `mesh.selectVertices`, `mesh.selectEdges`
+  and `mesh.selectFaces`, choose which), Shift adds to it, and `mesh.select` does the same by number. One hidden
+  behind a surface can't be picked unless the view draws no faces or see-through ones. What is selected is drawn
+  bigger and thicker as well as in the selection colour, and changing the kind keeps the same part of the mesh
+  selected. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;
   `view.pick` does the same for a point given by number. Selected meshes are tinted and their bounds outlined, and

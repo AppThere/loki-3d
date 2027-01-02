@@ -265,3 +265,43 @@ fn polygons_come_back_as_they_went() {
     assert_eq!((again.vert_count(), again.edge_count(), again.face_count()), (torus.vert_count(), torus.edge_count(), torus.face_count()));
     assert!((volume(&again) - volume(&torus)).abs() < 1e-5);
 }
+
+#[test]
+fn a_mesh_split_at_its_corners_is_joined_when_opened_for_editing() {
+    // Drawn flat, a cube's corners are split three ways, one copy for each face's normal.
+    let (split, _) = cube().to_tri_mesh();
+    let (apart, _) = EditMesh::from_tri_mesh(&split).unwrap();
+    let (joined, skipped) = EditMesh::from_tri_mesh_welded(&split).unwrap();
+    assert_eq!(skipped, 0);
+    assert!(joined.vert_count() < apart.vert_count());
+    assert_eq!(joined.vert_count() as i64 - joined.edge_count() as i64 + joined.face_count() as i64, 2);
+    assert_closed_and_consistent(&joined);
+    joined.validate().unwrap();
+}
+
+#[test]
+fn a_selection_covers_the_elements_it_encloses() {
+    let mesh = cube();
+    let face = mesh.faces().next().unwrap();
+    let by_face = mesh.cover(&[Element::Face(face)]);
+    assert_eq!((by_face.vertices.len(), by_face.edges.len(), by_face.faces.len()), (4, 4, 1));
+    // The same corners chosen as vertices cover the same face, and nothing else.
+    let corners: Vec<Element> = mesh.face_verts(face).into_iter().map(Element::Vertex).collect();
+    assert_eq!(mesh.cover(&corners), by_face);
+    // Three of its edges, though they touch every corner, don't close the face.
+    let three: Vec<Element> = mesh.face_edges(face).into_iter().take(3).map(Element::Edge).collect();
+    let by_edges = mesh.cover(&three);
+    assert_eq!((by_edges.vertices.len(), by_edges.edges.len(), by_edges.faces.len()), (4, 3, 0));
+    assert_eq!(mesh.cover(&[]), Covered::default());
+}
+
+#[test]
+fn an_element_number_names_it_until_it_is_deleted() {
+    let mut mesh = cube();
+    let face = mesh.faces().next().unwrap();
+    let number = Element::Face(face).number();
+    assert_eq!(mesh.element(ElementKind::Face, number), Some(Element::Face(face)));
+    assert_eq!(mesh.element(ElementKind::Face, number + 12345), None);
+    mesh.remove_face(face).unwrap();
+    assert_eq!(mesh.element(ElementKind::Face, number), None);
+}

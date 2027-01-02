@@ -13,6 +13,12 @@
 //!   only triangles. The transform is relative to the parent, as `{"translation", "rotation", "scale"}`, the rotation
 //!   in degrees about X, then Y, then Z.
 //! * `session.selection`: `{"selected": [ids], "active": id or null}`, the active object being the one selected last.
+//! * `session.edit`: in Edit mode, `{"object", "kind", "selected": [ids], "active", "vertices", "edges", "faces"}`:
+//!   the edited object, the kind of element the pointer picks (`vertex`, `edge` or `face`), the selected elements
+//!   (the active one last) and how many of each the mesh has. `object` is null outside Edit mode.
+//! * `mesh.elements`: in Edit mode, `{"kind", "elements": [{"id", "position", "selected"}]}`, every element of the
+//!   kind the pointer picks, where it is in the object's own space (a vertex's place, an edge's middle, a face's
+//!   centre), for choosing ids to pass to `mesh.select`.
 //! * `session.history`: `{"undo": [labels], "redo": [labels]}`, what undo would take back (the next one last) and
 //!   what redo would make again (the next one last).
 //! * `viewport.attach`: `{"width", "height", "scale", "style"?}` in pixels opens a 3D view and answers
@@ -37,8 +43,13 @@
 //! the click and the session applies it at the start of its next call, so a front end reads the scene again after a
 //! pointer goes up. `view.pick` does the same for a point given by number.
 //!
+//! In Edit mode (`mode.edit`, on the active mesh object) a click picks a vertex, edge or face of the mesh instead, as
+//! `mesh.selectVertices`, `mesh.selectEdges` and `mesh.selectFaces` choose, and Shift-clicking adds to that selection
+//! the same way. `object.selectAll` and `object.selectNone` then act on the elements. Changing the mesh comes with
+//! phase 2's tools.
+//!
 //! Every command that changes the document is one undo step, and a command that fails changes nothing. Selecting is
-//! not a change to the document. Handles and the tools come later in phase 1 of the plan.
+//! not a change to the document.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -51,11 +62,12 @@ use l3d_core::{Id, ObjectKind, Scene, Transform};
 use l3d_io::project::ProjectObject;
 pub use l3d_io::usd::Format as UsdFormat;
 use l3d_io::{Carried, ExportObject, Imported, Source};
-use l3d_mesh::{EditMesh, TriMesh};
-use l3d_render::{Edit, EmptyInstance, MeshInstance, RenderScene, Style};
+use l3d_mesh::{EditMesh, ElementKind, TriMesh};
+use l3d_render::{Edit, EditOverlay, EmptyInstance, MeshInstance, RenderScene, Style};
 use serde_json::{Value, json};
 
 mod commands;
+mod edit;
 mod files;
 mod history;
 pub mod input;
@@ -70,7 +82,7 @@ pub use viewport::ViewportShared;
 /// The app's name, as the front ends show it.
 pub const APP_NAME: &str = "Loki 3D";
 
-/// What the pen and pointer do in the viewport. Object mode is the only one built so far.
+/// What the pen and pointer do in the viewport. Object mode and Edit mode's selecting are built so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Object,
@@ -108,6 +120,10 @@ pub struct Session {
     sources: HashMap<Id, Source>,
     /// The selected objects, the active one last.
     selection: Vec<Id>,
+    /// The mesh being edited, in Edit mode.
+    edit: Option<edit::EditState>,
+    /// The kind of element Edit mode picks, kept between visits.
+    element_kind: ElementKind,
     /// The changes that undo and redo can take back and make again.
     history: History,
     /// The open 3D views, the one attached last first in line for the `view.*` commands.
@@ -143,6 +159,8 @@ impl Session {
             file: Carried::default(),
             sources: HashMap::new(),
             selection: Vec::new(),
+            edit: None,
+            element_kind: ElementKind::Vertex,
             history: History::default(),
             views: Vec::new(),
             roots: None,
@@ -188,6 +206,7 @@ impl Session {
         scene.reserve_id(Id::from_raw(project.last_id));
         (self.scene, self.meshes, self.polygons, self.sources, self.file) = (scene, meshes, polygons, sources, project.carried);
         self.selection.clear();
+        self.settle_edit();
         self.history.clear();
         self.path = None;
         self.refresh_views();
@@ -234,6 +253,7 @@ impl Session {
         (self.scene, self.meshes, self.sources, self.file) = (scene, meshes, sources, imported.carried);
         self.polygons.clear();
         self.selection.clear();
+        self.settle_edit();
         self.history.clear();
         self.path = None;
         self.refresh_views();
@@ -315,6 +335,8 @@ impl Session {
             "scene.objects" => Ok(self.objects_json()),
             "session.mode" => Ok(json!({"mode": self.mode.name()})),
             "session.selection" => Ok(self.selection_json()),
+            "session.edit" => Ok(self.edit_json()),
+            "mesh.elements" => self.elements_json(),
             "session.document" => Ok(json!({"path": self.path.as_ref().map(|p| p.display().to_string())})),
             "session.history" => Ok(json!({"undo": self.history.undo_labels(), "redo": self.history.redo_labels()})),
             "viewport.attach" => {
@@ -366,6 +388,7 @@ impl Session {
         if let (Some(label), Some(before)) = (spec.undo, before) {
             self.history.record(label, before);
         }
+        self.settle_edit();
         // The view commands leave the document as it was, except picking, which changes what is drawn selected.
         if !id.starts_with("view.") || id == "view.pick" {
             self.refresh_views();
@@ -419,10 +442,18 @@ impl Session {
     /// What the views draw: each mesh where it sits in the world, and each empty, marked when selected, with what
     /// each moves with when the selection is dragged by its handles.
     fn render_scene(&self) -> RenderScene {
-        let mut out = RenderScene { active: self.selection.last().and_then(|id| self.scene.world_matrix(*id)), ..RenderScene::default() };
+        let editing = self.editing().ok();
+        // In Edit mode the handles, which move objects, are put away, and the edited object is drawn plain so its
+        // selected elements stand out.
+        let active = if editing.is_some() { None } else { self.selection.last().and_then(|id| self.scene.world_matrix(*id)) };
+        let edit = editing.and_then(|e| {
+            let model = self.scene.world_matrix(e.object)?;
+            Some(EditOverlay { mesh: Arc::clone(&e.mesh), model, kind: self.element_kind, selected: e.selected.clone() })
+        });
+        let mut out = RenderScene { active, edit, ..RenderScene::default() };
         for o in self.scene.objects() {
             let Some(model) = self.scene.world_matrix(o.id) else { continue };
-            let (id, selected) = (o.id.get(), self.selection.contains(&o.id));
+            let (id, selected) = (o.id.get(), self.selection.contains(&o.id) && editing.is_none_or(|e| e.object != o.id));
             let carrier = self.carrier(o.id).and_then(|c| self.scene.world_matrix(c));
             match o.kind {
                 ObjectKind::Empty => out.empties.push(EmptyInstance { id, model, selected, carrier }),
@@ -460,7 +491,14 @@ impl Session {
         }
         for (view, action) in actions {
             match action {
-                ViewAction::Pick(p) => self.apply_pick(p.id, p.extend),
+                ViewAction::Pick(p) => {
+                    // A click made just before Edit mode began picked an object; it is dropped rather than leave
+                    // Edit mode.
+                    if self.mode != Mode::Edit {
+                        self.apply_pick(p.id, p.extend);
+                    }
+                }
+                ViewAction::PickElement(p) => self.apply_element_pick(p.element, p.mesh, p.extend),
                 ViewAction::Edit(edit) => {
                     let (id, by) = match edit {
                         Edit::Move(by) => ("object.move", by.to_array()),
