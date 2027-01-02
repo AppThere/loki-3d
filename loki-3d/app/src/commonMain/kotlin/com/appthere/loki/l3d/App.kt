@@ -339,6 +339,20 @@ fun App(engine: EngineTransport?, frames: ViewFrames? = null) = CraftTheme(Light
                     ) {
                         Text(tr("Bridge"))
                     }
+                    // Merges the selected vertices into one at their centre.
+                    TextButton(
+                        onClick = { run("mesh.mergeAtCentre", done = tr("Merged the selected vertices at their centre.")) },
+                        enabled = client != null && "mesh.mergeAtCentre" !in state.disabled,
+                    ) {
+                        Text(tr("Merge at Centre"))
+                    }
+                    // Welds vertices within a millimetre of each other: the selected ones, or all of them when nothing is selected.
+                    TextButton(
+                        onClick = { run("mesh.mergeByDistance", done = tr("Merged the vertices within a millimetre of each other.")) },
+                        enabled = client != null && "mesh.mergeByDistance" !in state.disabled,
+                    ) {
+                        Text(tr("Merge by Distance"))
+                    }
                 }
                 for ((name, label, icon) in TOOLS) {
                     if (name == "knife" && state.mode != "edit") continue

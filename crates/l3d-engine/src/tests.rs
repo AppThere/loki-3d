@@ -1075,3 +1075,50 @@ fn bridging_two_inset_faces_of_a_cube_makes_a_tunnel_in_one_undo_step() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(edit(&mut s)["faces"], before["faces"]);
 }
+
+#[test]
+fn merging_the_top_of_a_cube_at_its_centre_makes_a_pyramid_in_one_undo_step() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    s.execute("mesh.selectVertices", &json!({})).unwrap();
+    assert!(s.execute("mesh.mergeAtCentre", &json!({})).is_err(), "nothing is selected");
+    let verts = s.call("mesh.elements", &json!({})).unwrap();
+    let top: Vec<Value> = verts["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["position"][1].as_f64().is_some_and(|y| y > 0.0))
+        .map(|v| v["id"].clone())
+        .collect();
+    s.execute("mesh.select", &json!({"ids": [top[0]]})).unwrap();
+    assert!(s.execute("mesh.mergeAtCentre", &json!({})).is_err(), "one vertex has nothing to merge with");
+    let before = edit(&mut s);
+
+    s.execute("mesh.select", &json!({"ids": top})).unwrap();
+    s.execute("mesh.mergeAtCentre", &json!({})).unwrap();
+    let after = edit(&mut s);
+    assert_eq!(after["vertices"].as_u64(), before["vertices"].as_u64().map(|n| n - 3), "four corners became one");
+    assert_eq!(after["faces"].as_u64(), before["faces"].as_u64().map(|n| n - 1), "the top face closed up");
+    assert!(after["selected"].as_array().is_some_and(|ids| ids.len() == 1), "the merged vertex is selected");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(edit(&mut s)["vertices"], before["vertices"]);
+}
+
+#[test]
+fn merging_by_distance_measures_in_the_world_and_refuses_when_nothing_is_near() {
+    let mut s = Session::new();
+    s.execute("object.addCube", &json!({})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    let before = edit(&mut s);
+    assert!(s.execute("mesh.mergeByDistance", &json!({"distance": 0})).is_err(), "a distance of nothing");
+    assert!(s.execute("mesh.mergeByDistance", &json!({"distance": 0.5})).is_err(), "the corners are further apart than that");
+    assert_eq!(edit(&mut s)["vertices"], before["vertices"], "a refused merge changes nothing");
+
+    s.execute("mode.object", &json!({})).unwrap();
+    s.execute("object.scale", &json!({"by": 0.1})).unwrap();
+    s.execute("mode.edit", &json!({})).unwrap();
+    let result = s.execute("mesh.mergeByDistance", &json!({"distance": 0.5})).unwrap();
+    assert!(result["removed"].as_u64().is_some_and(|n| n > 0), "shrunk in the world, the corners are near enough");
+    assert!(edit(&mut s)["vertices"].as_u64() < before["vertices"].as_u64());
+}

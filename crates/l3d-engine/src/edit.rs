@@ -368,6 +368,58 @@ impl Session {
         Ok(self.keep_changed(object, mesh, &cut))
     }
 
+    /// Why the selection can't be merged at its centre now, if it can't: merging needs two vertices or more.
+    pub(crate) fn can_merge_at_centre(&self) -> Result<(), String> {
+        let edit = self.editing()?;
+        if edit.mesh.cover(&edit.selected).vertices.len() < 2 { Err("select two vertices or more to merge".to_owned()) } else { Ok(()) }
+    }
+
+    /// Merges every vertex the selection covers into one at their centre, and selects it.
+    pub(crate) fn merge_at_centre(&mut self) -> Result<Value, String> {
+        self.can_merge_at_centre()?;
+        let edit = self.editing()?;
+        let (object, mut mesh) = (edit.object, EditMesh::clone(&edit.mesh));
+        let mut verts: Vec<VertId> = mesh.cover(&edit.selected).vertices.into_iter().collect();
+        verts.sort_by_key(|v| Element::Vertex(*v).number());
+        let centre = verts.iter().filter_map(|v| mesh.position(*v)).sum::<Vec3>() / verts.len() as f32;
+        let out = l3d_ops::merge_verts(&mut mesh, &[verts], &[centre])?;
+        Ok(self.keep_merged(object, mesh, out))
+    }
+
+    /// Why nothing can be merged by distance now, if it can't: the mesh needs two vertices or more.
+    pub(crate) fn can_merge_by_distance(&self) -> Result<(), String> {
+        let edit = self.editing()?;
+        if edit.mesh.vert_count() < 2 { Err("the mesh has nothing to merge".to_owned()) } else { Ok(()) }
+    }
+
+    /// Merges the vertices the selection covers, or every vertex when nothing is selected, that lie within
+    /// `distance` metres of each other in the world, each cluster at its centre, and selects what they became.
+    pub(crate) fn merge_by_distance(&mut self, distance: f32) -> Result<Value, String> {
+        self.can_merge_by_distance()?;
+        let edit = self.editing()?;
+        let model = self.scene.world_matrix(edit.object).ok_or("this works in Edit mode")?;
+        let (object, mut mesh) = (edit.object, EditMesh::clone(&edit.mesh));
+        let mut verts: Vec<VertId> =
+            if edit.selected.is_empty() { mesh.verts().collect() } else { mesh.cover(&edit.selected).vertices.into_iter().collect() };
+        verts.sort_by_key(|v| Element::Vertex(*v).number());
+        let (groups, centres) = l3d_ops::groups_by_distance(&mesh, &verts, distance, |p| model.transform_point3(p))?;
+        if groups.is_empty() {
+            return Err(format!("no vertices lie within {distance} m of each other"));
+        }
+        let out = l3d_ops::merge_verts(&mut mesh, &groups, &centres)?;
+        Ok(self.keep_merged(object, mesh, out))
+    }
+
+    /// Keeps a merged mesh, selects the vertices the groups became and says how many went.
+    fn keep_merged(&mut self, object: Id, mesh: EditMesh, out: l3d_ops::Merged) -> Value {
+        let kept: Vec<Element> = out.verts.iter().map(|v| Element::Vertex(*v)).collect();
+        let mut value = self.keep_changed(object, mesh, &kept);
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("removed".to_owned(), json!(out.removed));
+        }
+        value
+    }
+
     /// Why the selection can't be bridged now, if it can't: bridge needs edges or faces.
     pub(crate) fn can_bridge(&self) -> Result<(), String> {
         let edit = self.editing()?;

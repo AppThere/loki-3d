@@ -40,7 +40,10 @@ draws straight onto a window surface of its own.
   selected faces, or every face turned toward the view when no face is selected, where the line crosses them, and
   selects the new edges (`mesh.knife` with the line's ends in pixels). Bridge joins two loops or runs of border edges
   with a band of faces, pairing their vertices without a twist; with two faces selected it takes them out and joins
-  their outlines, making a tunnel or a handle, and selects the new faces (`mesh.bridge`). A mesh read from a file is written
+  their outlines, making a tunnel or a handle, and selects the new faces (`mesh.bridge`). Merge at Centre joins the selected
+  vertices into one at their centre (`mesh.mergeAtCentre`), and Merge by Distance welds the selected vertices, or all of
+  them when nothing is selected, that lie within a distance of each other in the world, a millimetre unless told
+  otherwise (`mesh.mergeByDistance`); faces that close up go, and coincident faces become one. A mesh read from a file is written
   from its edited shape once changed, without what the file kept for it besides its shape. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;
