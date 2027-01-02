@@ -80,6 +80,8 @@ pub struct RenderScene {
 /// The mesh Edit mode is working on, and what of it is selected.
 #[derive(Clone, Debug)]
 pub struct EditOverlay {
+    /// The edited object's id, as its [`MeshInstance`] has it.
+    pub object: u64,
     /// Shared with the engine's edit state, so a scene snapshot copies no vertices.
     pub mesh: Arc<EditMesh>,
     /// Object space to world space.
@@ -89,6 +91,28 @@ pub struct EditOverlay {
     pub kind: ElementKind,
     /// The selected elements; each is drawn with everything it covers (see [`EditMesh::cover`]).
     pub selected: Vec<Element>,
+}
+
+impl EditOverlay {
+    /// Where the handles sit for the selected elements: at the middle of what they cover, with the object's own axes.
+    /// `None` when nothing is selected.
+    pub fn frame(&self) -> Option<Mat4> {
+        let centre = self.mesh.selection_centre(&self.selected)?;
+        let mut frame = self.model;
+        frame.w_axis = self.model.transform_point3(centre).extend(1.0);
+        frame.is_finite().then_some(frame)
+    }
+
+    /// The mesh with what the selection covers moved by `world`, a change made in the world's space.
+    pub fn moved(&self, world: Mat4) -> Result<EditMesh, String> {
+        let inverse = self.model.inverse();
+        if self.model.determinant().abs() < 1e-12 || !inverse.is_finite() {
+            return Err("the object is flattened to nothing, so its mesh can't be changed in the view".to_owned());
+        }
+        let mut mesh = (*self.mesh).clone();
+        mesh.transform_selected(&self.selected, inverse * world * self.model)?;
+        Ok(mesh)
+    }
 }
 
 impl RenderScene {

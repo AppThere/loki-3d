@@ -28,7 +28,9 @@ draws straight onto a window surface of its own.
   and `mesh.selectFaces`, choose which), Shift adds to it, and `mesh.select` does the same by number. One hidden
   behind a surface can't be picked unless the view draws no faces or see-through ones. What is selected is drawn
   bigger and thicker as well as in the selection colour, and changing the kind keeps the same part of the mesh
-  selected. It also holds the view's gestures, so every platform moves the camera the same way:
+  selected. The move, turn and scale handles then sit in the middle of the selection and drag it, with the mesh
+  following as it goes (`mesh.move`, `mesh.rotate` and `mesh.scale` by numbers). A mesh read from a file is written
+  from its edited shape once changed, without what the file kept for it besides its shape. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;
   `view.pick` does the same for a point given by number. Selected meshes are tinted and their bounds outlined, and

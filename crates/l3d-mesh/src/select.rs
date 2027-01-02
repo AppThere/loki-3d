@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use glam::{Mat4, Vec3};
 use slotmap::{Key, KeyData};
 
 use crate::{EdgeId, EditMesh, FaceId, VertId};
@@ -165,5 +166,25 @@ impl EditMesh {
             }
         }
         out
+    }
+
+    /// The middle of what `selected` covers, as the mean of its vertices; `None` when it covers none.
+    pub fn selection_centre(&self, selected: &[Element]) -> Option<Vec3> {
+        let points: Vec<Vec3> = self.cover(selected).vertices.iter().filter_map(|v| self.position(*v)).collect();
+        (!points.is_empty()).then(|| points.iter().sum::<Vec3>() / points.len() as f32)
+    }
+
+    /// Moves every vertex `selected` covers by `transform`, in the mesh's own space, and answers how many moved.
+    /// When any of them would land on a point that isn't a number, none moves.
+    pub fn transform_selected(&mut self, selected: &[Element], transform: Mat4) -> Result<usize, String> {
+        let moved: Vec<(VertId, Vec3)> =
+            self.cover(selected).vertices.iter().filter_map(|v| Some((*v, transform.transform_point3(self.position(*v)?)))).collect();
+        if moved.iter().any(|(_, p)| !p.is_finite()) {
+            return Err("that would send the selection out of reach".to_owned());
+        }
+        for (v, p) in &moved {
+            self.set_position(*v, *p)?;
+        }
+        Ok(moved.len())
     }
 }

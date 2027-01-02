@@ -152,6 +152,21 @@ pub(crate) fn transform_json(t: &Transform) -> Value {
 }
 
 /// `[x, y, z]` under `key`, if given; every part must be a finite number.
+/// A scale's `by`: one factor, or one for each axis; never 0, which would flatten `what` for good.
+fn scale_param(params: &Value, what: &str) -> Result<Vec3, String> {
+    let by = match params.get("by") {
+        Some(Value::Number(n)) => n.as_f64().map(|f| Vec3::splat(f as f32)),
+        Some(_) => vec3_param(params, "by")?,
+        None => None,
+    }
+    .filter(|v| v.is_finite())
+    .ok_or("needs \"by\": a factor, or one for each axis as [x, y, z]")?;
+    if by.x == 0.0 || by.y == 0.0 || by.z == 0.0 {
+        return Err(format!("a scale factor of 0 would flatten the {what} for good; use a small number instead"));
+    }
+    Ok(by)
+}
+
 fn vec3_param(params: &Value, key: &str) -> Result<Option<Vec3>, String> {
     let Some(v) = params.get(key) else { return Ok(None) };
     let parts: Vec<f32> = v.as_array().into_iter().flatten().filter_map(Value::as_f64).map(|n| n as f32).collect();
@@ -556,6 +571,48 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "mesh.move",
+        label: "Move elements",
+        menu: "Mesh/Transform/Move",
+        shortcut: "",
+        params: "by: [number, number, number] (metres, along the world's axes; moves what the selected vertices, edges or faces cover)",
+        enabled: Session::can_transform_elements,
+        undo: Some("Move"),
+        run: |s, p| {
+            let by = vec3_param(p, "by")?.ok_or("needs \"by\": how far to move, as [x, y, z]")?;
+            s.transform_elements(|_| Mat4::from_translation(by))
+        },
+    },
+    CommandSpec {
+        id: "mesh.rotate",
+        label: "Rotate elements",
+        menu: "Mesh/Transform/Rotate",
+        shortcut: "",
+        params: "by: [number, number, number] (degrees about the world's X, then Y, then Z axis, around the middle of the selected vertices, edges or faces)",
+        enabled: Session::can_transform_elements,
+        undo: Some("Rotate"),
+        run: |s, p| {
+            let turn = euler(vec3_param(p, "by")?.ok_or("needs \"by\": how far to turn, as [x, y, z] in degrees")?);
+            s.transform_elements(|frame| {
+                let centre = frame.transform_point3(Vec3::ZERO);
+                Mat4::from_translation(centre) * Mat4::from_quat(turn) * Mat4::from_translation(-centre)
+            })
+        },
+    },
+    CommandSpec {
+        id: "mesh.scale",
+        label: "Scale elements",
+        menu: "Mesh/Transform/Scale",
+        shortcut: "",
+        params: "by: number or [number, number, number] (a factor on the object's own axes, around the middle of the selected vertices, edges or faces; not 0)",
+        enabled: Session::can_transform_elements,
+        undo: Some("Scale"),
+        run: |s, p| {
+            let by = scale_param(p, "selection")?;
+            s.transform_elements(|frame| frame * Mat4::from_scale(by) * frame.inverse())
+        },
+    },
+    CommandSpec {
         id: "object.move",
         label: "Move",
         menu: "Object/Transform/Move",
@@ -606,16 +663,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         undo: Some("Scale"),
         run: |s, p| {
-            let by = match p.get("by") {
-                Some(Value::Number(n)) => n.as_f64().map(|f| Vec3::splat(f as f32)),
-                Some(_) => vec3_param(p, "by")?,
-                None => None,
-            }
-            .filter(|v| v.is_finite())
-            .ok_or("needs \"by\": a factor, or one for each axis as [x, y, z]")?;
-            if by.x == 0.0 || by.y == 0.0 || by.z == 0.0 {
-                return Err("a scale factor of 0 would flatten the object for good; use a small number instead".to_owned());
-            }
+            let by = scale_param(p, "object")?;
             for id in outermost(s, &targets(s, p)?) {
                 let mut t = transform_of(s, id)?;
                 t.scale *= by;
