@@ -677,6 +677,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "mesh.bridge",
+        label: "Bridge",
+        menu: "Mesh/Bridge",
+        shortcut: "",
+        params: "none (joins the two runs of border edges the selection covers with a band of faces; selected faces are taken out first and their outlines joined)",
+        enabled: Session::can_bridge,
+        undo: Some("Bridge"),
+        run: |s, _| s.bridge(),
+    },
+    CommandSpec {
         id: "mesh.knife",
         label: "Knife",
         menu: "Mesh/Knife",

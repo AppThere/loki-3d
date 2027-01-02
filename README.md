@@ -38,7 +38,9 @@ draws straight onto a window surface of its own.
   with a narrow slanted face, closing the corners where bevelled edges meet, and selects the new faces
   (`mesh.bevel`). With the knife tool, a pen or mouse drag draws a straight line across the view that cuts the
   selected faces, or every face turned toward the view when no face is selected, where the line crosses them, and
-  selects the new edges (`mesh.knife` with the line's ends in pixels). A mesh read from a file is written
+  selects the new edges (`mesh.knife` with the line's ends in pixels). Bridge joins two loops or runs of border edges
+  with a band of faces, pairing their vertices without a twist; with two faces selected it takes them out and joins
+  their outlines, making a tunnel or a handle, and selects the new faces (`mesh.bridge`). A mesh read from a file is written
   from its edited shape once changed, without what the file kept for it besides its shape. It also holds the view's gestures, so every platform moves the camera the same way:
   mouse, touch (with palms ignored near a pen) and pen, which draws pressure and tilt strokes when the pen test is on.
   A click, tap or pen tap that doesn't move selects the object under it, and Shift adds to the selection;
